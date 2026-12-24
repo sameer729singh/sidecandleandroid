@@ -22,6 +22,10 @@ class LoginRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=128)
 
 
+class FirebaseLoginRequest(BaseModel):
+    id_token: str = Field(..., min_length=50, max_length=8192)
+
+
 class RefreshTokenRequest(BaseModel):
     refresh_token: str = Field(..., min_length=20, max_length=2048)
 

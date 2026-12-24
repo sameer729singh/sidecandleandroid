@@ -208,6 +208,47 @@ def authenticate_user(
     return issue_token_pair(user, settings, db)
 
 
+def authenticate_firebase_user(
+    email_raw: str,
+    full_name_raw: str,
+    settings: Settings,
+    db: Session,
+) -> AuthTokenResponse:
+    """Provision or load a user from a verified Firebase Google identity and issue rotating JWTs."""
+    email = normalize_email(email_raw)
+    _check_email_allowlist(email, settings)
+    full_name = full_name_raw.strip()[:120]
+
+    user = db.execute(select(UserRecord).where(UserRecord.email == email)).scalar_one_or_none()
+    if user is None:
+        if not settings.allow_public_registration and email not in settings.allowed_user_emails:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="New user registration is disabled on this server.",
+            )
+        user = UserRecord(
+            email=email,
+            full_name=full_name,
+            # Unusable sentinel hash ensures password login can never authenticate Google accounts.
+            password_hash=f"!firebase-google:{secrets.token_urlsafe(32)}",
+            is_active=True,
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+    else:
+        if not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This account has been disabled.",
+            )
+        if not user.full_name and full_name:
+            user.full_name = full_name
+            db.commit()
+
+    return issue_token_pair(user, settings, db)
+
+
 def rotate_refresh_token(raw_refresh_token: str, settings: Settings, db: Session) -> AuthTokenResponse:
     token = raw_refresh_token.strip()
     try:

@@ -89,7 +89,8 @@ import com.example.ui.theme.DarkTertiary
 import com.example.ui.theme.GoldAmber
 import com.example.ui.theme.TextSecondary
 import com.sidecandle.app.auth.AuthSessionState
-import com.sidecandle.app.auth.FastApiAuthScreen
+import com.sidecandle.app.auth.FirebaseGoogleAuthHelper
+import com.sidecandle.app.auth.GoogleSignInAuthScreen
 import com.sidecandle.app.cloud.CloudSyncViewModel
 import com.sidecandle.app.feasibility.accessibility.DeviceDiagnostics
 import com.sidecandle.app.SideCandleApplication
@@ -164,7 +165,7 @@ fun SideCandleApp(
                 Box(modifier = Modifier.fillMaxSize())
             }
             is AuthSessionState.SignedOut -> {
-                FastApiAuthScreen(
+                GoogleSignInAuthScreen(
                     sessionManager = appContainer.authSessionManager,
                     signedOutState = auth
                 )
@@ -173,7 +174,10 @@ fun SideCandleApp(
                 key(auth.uid) {
                     SideCandleAuthenticatedApp(
                         currentUser = auth,
-                        onSignOut = { appContainer.authSessionManager.logout() },
+                        onSignOut = {
+                            FirebaseGoogleAuthHelper.signOutGoogleAndFirebase(context)
+                            appContainer.authSessionManager.logout()
+                        },
                         viewModel = viewModel
                     )
                 }

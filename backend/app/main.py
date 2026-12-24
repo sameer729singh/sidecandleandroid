@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 
 from app.auth import (
     AuthRateLimiter,
+    authenticate_firebase_user,
     authenticate_user,
     make_auth_dependency,
     register_user,
@@ -25,6 +26,7 @@ from app.config import Settings, load_settings
 from app.database import Database
 from app.errors import ExnessUpstreamError
 from app.exness_service import ExnessApiService
+from app.firebase_auth import FirebaseTokenVerifier
 from app.models import (
     AuthenticatedUser,
     AuthTokenResponse,
@@ -33,6 +35,7 @@ from app.models import (
     ConnectionStatusResponse,
     DealsResponse,
     DiagnosticsResponse,
+    FirebaseLoginRequest,
     HealthResponse,
     LoginRequest,
     LogoutRequest,
@@ -60,6 +63,7 @@ def create_app(
     settings: Settings | None = None,
     exness_service: ExnessApiService | None = None,
     database: Database | None = None,
+    firebase_verifier: FirebaseTokenVerifier | None = None,
 ) -> FastAPI:
     active_settings = settings or load_settings()
     logging.basicConfig(level=getattr(logging, active_settings.log_level, logging.INFO))
@@ -67,6 +71,7 @@ def create_app(
     db_wrapper = database or Database(active_settings.database_url)
     db_wrapper.init_db()
     service = exness_service or ExnessApiService(active_settings)
+    verifier = firebase_verifier or FirebaseTokenVerifier()
     rate_limiter = AuthRateLimiter(max_requests=25, window_seconds=60)
 
     @asynccontextmanager
@@ -141,7 +146,7 @@ def create_app(
             service="Side Candle FastAPI",
             database="connected" if db_ok else "disconnected",
             database_ok=db_ok,
-            auth_mode="jwt",
+            auth_mode="firebase_jwt" if active_settings.firebase_project_id else "jwt",
             exness_configured=active_settings.is_exness_configured,
             account_id_masked=active_settings.masked_account_id(),
             version="2.0.0",
@@ -151,7 +156,23 @@ def create_app(
             content=payload.model_dump(),
         )
 
-    # ── Native Authentication Routes (Argon2id + Rotating JWT) ──────────────
+    # ── Firebase Google Sign-In Token Exchange & Rotating JWT Routes ────────
+    @app.post("/api/v1/auth/firebase", response_model=AuthTokenResponse, tags=["Auth"])
+    async def auth_firebase(body: FirebaseLoginRequest, request: Request) -> AuthTokenResponse:
+        rate_limiter.check(f"firebase:{_client_ip(request)}")
+        identity = await asyncio.to_thread(
+            verifier.verify_id_token,
+            body.id_token,
+            active_settings.firebase_project_id,
+        )
+        with db_wrapper.session() as db:
+            return authenticate_firebase_user(
+                email_raw=identity.email,
+                full_name_raw=identity.full_name,
+                settings=active_settings,
+                db=db,
+            )
+
     @app.post(
         "/api/v1/auth/register",
         response_model=AuthTokenResponse,

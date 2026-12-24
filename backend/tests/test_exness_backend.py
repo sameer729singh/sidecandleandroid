@@ -390,3 +390,101 @@ def test_full_exness_flow_with_native_jwt_auth() -> None:
 
     assert client.get("/api/v1/exness/deals?limit=10", headers=auth_headers).json()["count"] == 1
     assert client.get("/api/v1/exness/diagnostics", headers=auth_headers).json()["ok"] is True
+
+
+def _generate_self_signed_cert_pem():
+    import datetime as _dt
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "securetoken.google.com")])
+    now = _dt.datetime.now(_dt.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(private_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - _dt.timedelta(minutes=5))
+        .not_valid_after(now + _dt.timedelta(days=1))
+        .sign(private_key, hashes.SHA256())
+    )
+    return private_key, cert.public_bytes(serialization.Encoding.PEM).decode("utf-8")
+
+
+def test_firebase_id_token_exchange_and_validation() -> None:
+    import time as _time
+    import jwt as _jwt
+    from app.firebase_auth import FirebaseTokenVerifier
+
+    priv_key, cert_pem = _generate_self_signed_cert_pem()
+    verifier = FirebaseTokenVerifier(cert_fetcher=lambda: ({"kid-1": cert_pem}, 3600.0))
+    project_id = "alertview-38nqk"
+
+    def make_token(**overrides):
+        now = int(_time.time())
+        claims = {
+            "iss": f"https://securetoken.google.com/{project_id}",
+            "aud": project_id,
+            "sub": "firebase-uid-123",
+            "iat": now - 10,
+            "auth_time": now - 10,
+            "exp": now + 3600,
+            "email": "trader@gmail.com",
+            "email_verified": True,
+            "name": "Google Trader",
+            "firebase": {"sign_in_provider": "google.com"},
+        }
+        claims.update(overrides)
+        return _jwt.encode(claims, priv_key, algorithm="RS256", headers={"kid": "kid-1"})
+
+    settings = Settings(
+        database_url="sqlite:///:memory:",
+        jwt_secret_key="test-jwt-secret-key-at-least-32-chars-long-123456",
+        firebase_project_id=project_id,
+        allowed_user_emails=frozenset({"trader@gmail.com"}),
+    )
+    db = Database("sqlite:///:memory:")
+    mock_client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _r: httpx.Response(200, json={})))
+    app = create_app(
+        settings=settings,
+        exness_service=ExnessApiService(settings, http_client=mock_client),
+        database=db,
+        firebase_verifier=verifier,
+    )
+    client = TestClient(app)
+
+    # Valid Google-verified Firebase ID token exchanges for FastAPI rotating JWT pair
+    ok_res = client.post("/api/v1/auth/firebase", json={"id_token": make_token()})
+    assert ok_res.status_code == 200, ok_res.text
+    body = ok_res.json()
+    assert body["user"]["email"] == "trader@gmail.com"
+    assert body["access_token"] and body["refresh_token"]
+
+    # Password login must never work for Firebase-provisioned account
+    pw_res = client.post("/api/v1/auth/login", json={"email": "trader@gmail.com", "password": "any-password"})
+    assert pw_res.status_code == 401
+
+    # Wrong audience rejected
+    bad_aud = client.post("/api/v1/auth/firebase", json={"id_token": make_token(aud="other-project")})
+    assert bad_aud.status_code == 401
+
+    # Wrong issuer rejected
+    bad_iss = client.post("/api/v1/auth/firebase", json={"id_token": make_token(iss="https://example.com/fake")})
+    assert bad_iss.status_code == 401
+
+    # Expired token rejected
+    expired = client.post("/api/v1/auth/firebase", json={"id_token": make_token(exp=int(_time.time()) - 120)})
+    assert expired.status_code == 401
+
+    # Unverified email rejected
+    unverified = client.post("/api/v1/auth/firebase", json={"id_token": make_token(email_verified=False)})
+    assert unverified.status_code == 403
+
+    # Non-allowlisted email rejected
+    blocked = client.post("/api/v1/auth/firebase", json={"id_token": make_token(email="intruder@gmail.com")})
+    assert blocked.status_code == 403
+

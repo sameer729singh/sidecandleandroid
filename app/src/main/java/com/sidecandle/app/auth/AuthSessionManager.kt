@@ -123,6 +123,22 @@ class AuthSessionManager(
         }
     }
 
+    suspend fun exchangeFirebaseIdToken(
+        backendUrl: String,
+        firebaseIdToken: String
+    ): Result<AuthUser> {
+        val safeUrl = runCatching { AuthValidation.validateHttpsBackendUrl(backendUrl) }
+            .getOrElse { return Result.failure(it) }
+        val trimmedToken = firebaseIdToken.trim()
+        if (trimmedToken.isBlank()) {
+            return Result.failure(IllegalArgumentException("Missing Google/Firebase ID token."))
+        }
+        return apiClient.exchangeFirebaseToken(safeUrl, trimmedToken).map { tokens ->
+            persistAndActivate(safeUrl, tokens)
+            tokens.user
+        }
+    }
+
     fun continueInLocalOfflineMode(preferredUrl: String = cachedBackendUrl) {
         val cleaned = preferredUrl.trim().trimEnd('/')
         if (cleaned.isNotBlank()) {

@@ -78,6 +78,9 @@ class Settings:
     allowed_user_emails: frozenset[str] = field(
         default_factory=lambda: _split_csv_lower(os.getenv("ALLOWED_USER_EMAILS", ""))
     )
+    firebase_project_id: str = field(
+        default_factory=lambda: os.getenv("FIREBASE_PROJECT_ID", "").strip()
+    )
 
     # Cache & polling tuning
     access_point_ttl_seconds: int = field(

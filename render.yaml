@@ -29,3 +29,5 @@ services:
         value: "true"
       - key: ALLOWED_USER_EMAILS
         sync: false
+      - key: FIREBASE_PROJECT_ID
+        value: alertview-38nqk

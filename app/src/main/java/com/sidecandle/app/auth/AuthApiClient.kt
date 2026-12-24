@@ -89,6 +89,23 @@ class AuthApiClient(
         }
     }
 
+    suspend fun exchangeFirebaseToken(
+        baseUrl: String,
+        idToken: String
+    ): Result<AuthTokens> = withContext(Dispatchers.IO) {
+        runCatching {
+            val safeBase = AuthValidation.validateHttpsBackendUrl(baseUrl)
+            val payload = JSONObject().put("id_token", idToken.trim())
+            val raw = executeJsonPost(
+                url = "$safeBase/api/v1/auth/firebase",
+                payload = payload,
+                bearerToken = null,
+                scrubPassword = null
+            )
+            parseAuthTokens(JSONObject(raw))
+        }
+    }
+
     suspend fun refresh(
         baseUrl: String,
         refreshToken: String
