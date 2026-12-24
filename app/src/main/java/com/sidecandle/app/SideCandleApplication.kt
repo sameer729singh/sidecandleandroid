@@ -278,8 +278,8 @@ class SideCandleContainer(application: Application) {
                 cachedBridgePrefs = bridgePrefs
             }
         }
-        // Connect existing chart/market-price feed directly to Side Candle Broker Engine & MT5 Bots
-        containerScope.launch {
+        // Connect existing chart/market-price feed directly to Side Candle Broker Engine & MT5 Bots on CPU-fast dispatcher
+        containerScope.launch(Dispatchers.Default) {
             marketDataEngine.liveTickEvents.collect { evt ->
                 latestTicksBySymbol[InstrumentSymbolResolver.toCanonicalChartSymbol(evt.symbol)] = evt.tick
                 orchestrator.onMarketPriceTick(evt.symbol, evt.tick)

@@ -754,7 +754,9 @@ private fun SideCandleAuthenticatedApp(
                                     liveEquityFlow = viewModel.liveEquityFlow,
                                     pendingClosingIdsFlow = viewModel.pendingClosingIdsFlow,
                                     pendingOrderSideFlow = viewModel.pendingOrderSideFlow,
-                                    isQuoteStreamingFlow = viewModel.isQuoteStreamingFlow
+                                    isQuoteStreamingFlow = viewModel.isQuoteStreamingFlow,
+                                    exnessLiveQuotesFlow = viewModel.exnessLiveQuotesFlow,
+                                    liveChartQuotesFlow = viewModel.liveChartQuotesFlow
                                 )
                             }
 

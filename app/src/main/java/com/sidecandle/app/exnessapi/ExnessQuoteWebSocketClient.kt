@@ -166,6 +166,9 @@ class ExnessQuoteWebSocketClient(
         }
     }
 
+    @Volatile
+    private var lastWsLatencyLogMs: Long = 0L
+
     private fun handleIncomingMessage(text: String) {
         val json = runCatching { JSONObject(text) }.getOrNull() ?: return
         when (json.optString("type")) {
@@ -182,6 +185,8 @@ class ExnessQuoteWebSocketClient(
                 startHeartbeat()
             }
             "quotes" -> {
+                val recvMs = System.currentTimeMillis()
+                val serverTsMs = json.optLong("server_ts_ms", 0L)
                 val arr = json.optJSONArray("quotes") ?: return
                 val parsed = ArrayList<ExnessQuote>(arr.length())
                 for (i in 0 until arr.length()) {
@@ -196,13 +201,23 @@ class ExnessQuoteWebSocketClient(
                                 bid = bid,
                                 ask = ask,
                                 spreadPoints = item.optString("spread_points", "0"),
-                                timestampMs = item.optLong("timestamp_ms", System.currentTimeMillis())
+                                timestampMs = item.optLong("timestamp_ms", recvMs)
                             )
                         )
                     }
                 }
                 if (parsed.isNotEmpty()) {
                     onQuotesReceived(parsed)
+                    if (recvMs - lastWsLatencyLogMs >= 2_000L) {
+                        lastWsLatencyLogMs = recvMs
+                        val netMs = if (serverTsMs > 0L) (recvMs - serverTsMs) else -1L
+                        runCatching {
+                            android.util.Log.d(
+                                "TickLatency",
+                                "src=exness_ws count=${parsed.size} serverToClientMs=$netMs first=${parsed[0].instrument}:${parsed[0].bid}/${parsed[0].ask}"
+                            )
+                        }
+                    }
                 }
             }
             "pong" -> Unit

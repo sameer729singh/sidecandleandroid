@@ -67,6 +67,20 @@ class AutoTradingOrchestrator(
     private val _accountSnapshot = MutableStateFlow(BrokerAccountSnapshot())
     val accountSnapshot: StateFlow<BrokerAccountSnapshot> = _accountSnapshot.asStateFlow()
 
+    // Updates ONLY on connection/balance/margin/leverage/open-count changes (never on hot P&L ticks).
+    private val _liveBaseAccountSnapshot = MutableStateFlow(BrokerAccountSnapshot())
+    val liveBaseAccountSnapshot: StateFlow<BrokerAccountSnapshot> = _liveBaseAccountSnapshot.asStateFlow()
+
+    // Updates ONLY when position metadata changes (id, symbol, direction, lots, entry, SL/TP, strategy, basketId).
+    private val _positionMetadataList = MutableStateFlow<List<BrokerPositionEntity>>(emptyList())
+    val positionMetadataList: StateFlow<List<BrokerPositionEntity>> = _positionMetadataList.asStateFlow()
+
+    @Volatile
+    private var lastBaseAccountKey: String = ""
+
+    @Volatile
+    private var lastPositionMetaKey: String = ""
+
     private val _pendingOrders = MutableStateFlow<List<BrokerPendingOrder>>(brokerEngine.pendingOrderManager.listPending())
     val pendingOrders: StateFlow<List<BrokerPendingOrder>> = _pendingOrders.asStateFlow()
 
@@ -109,6 +123,11 @@ class AutoTradingOrchestrator(
         }
         scope.launch {
             repository.openBrokerPositionsFlow.collect { openList ->
+                val metaKey = buildPositionMetaKey(openList)
+                if (metaKey != lastPositionMetaKey) {
+                    lastPositionMetaKey = metaKey
+                    _positionMetadataList.value = openList
+                }
                 livePositionMarkTracker.syncBasePositions(openList)
                 brokerEngine.exnessRepositoryProvider()?.coordinator?.updateTrackedOpenSymbols(
                     openList.map { it.symbol }.toSet()
@@ -116,11 +135,36 @@ class AutoTradingOrchestrator(
                 refreshMarksInternal(symbolFilter = null, overrideChartTick = null)
             }
         }
-        scope.launch {
+        scope.launch(Dispatchers.Default) {
             livePositionMarkTracker.livePositions.collect { marked ->
                 _liveEquityOverlay.value = livePositionMarkTracker.computeEquityOverlay(latestExnessSnapshot, marked)
                 _accountSnapshot.value = livePositionMarkTracker.applyLiveEquity(latestExnessSnapshot, marked)
             }
+        }
+    }
+
+    private fun buildPositionMetaKey(list: List<BrokerPositionEntity>): String {
+        if (list.isEmpty()) return ""
+        val sb = StringBuilder(list.size * 48)
+        for (p in list) {
+            sb.append(p.id).append('|')
+                .append(p.symbol).append('|')
+                .append(p.direction).append('|')
+                .append(p.lotSize).append('|')
+                .append(p.entryPrice).append('|')
+                .append(p.stopLoss).append('|')
+                .append(p.takeProfit).append('|')
+                .append(p.basketId).append('|')
+                .append(p.strategyName).append(';')
+        }
+        return sb.toString()
+    }
+
+    private fun emitBaseAccountIfChanged(base: BrokerAccountSnapshot) {
+        val key = "${base.connected}|${base.accountId}|${base.executionMode}|${base.accountMode}|${base.balance}|${base.usedMargin}|${base.leverage}|${base.openPositionsCount}"
+        if (key != lastBaseAccountKey) {
+            lastBaseAccountKey = key
+            _liveBaseAccountSnapshot.value = base
         }
     }
 
@@ -156,7 +200,9 @@ class AutoTradingOrchestrator(
             }
             val snap = brokerEngine.getAccountSnapshot(instruments)
             latestExnessSnapshot = snap
+            emitBaseAccountIfChanged(snap)
             val marked = livePositionMarkTracker.livePositions.value
+            _liveEquityOverlay.value = livePositionMarkTracker.computeEquityOverlay(snap, marked)
             _accountSnapshot.value = livePositionMarkTracker.applyLiveEquity(snap, marked)
             _pendingOrders.value = brokerEngine.pendingOrderManager.listPending()
             _accountSnapshot.value
@@ -170,10 +216,14 @@ class AutoTradingOrchestrator(
         scope.launch {
             repo.state.collect { exState ->
                 val base = brokerEngine.accountManager.updateFromExness(exState)
+                val prevKey = lastBaseAccountKey
                 latestExnessSnapshot = base
-                val marked = livePositionMarkTracker.livePositions.value
-                _liveEquityOverlay.value = livePositionMarkTracker.computeEquityOverlay(base, marked)
-                _accountSnapshot.value = livePositionMarkTracker.applyLiveEquity(base, marked)
+                emitBaseAccountIfChanged(base)
+                if (lastBaseAccountKey != prevKey) {
+                    val marked = livePositionMarkTracker.livePositions.value
+                    _liveEquityOverlay.value = livePositionMarkTracker.computeEquityOverlay(base, marked)
+                    _accountSnapshot.value = livePositionMarkTracker.applyLiveEquity(base, marked)
+                }
             }
         }
         scope.launch(Dispatchers.Default) {
@@ -274,6 +324,7 @@ class AutoTradingOrchestrator(
             }
         }
         val liveList = livePositionMarkTracker.livePositions.value
+        _liveEquityOverlay.value = livePositionMarkTracker.computeEquityOverlay(latestExnessSnapshot, liveList)
         _accountSnapshot.value = livePositionMarkTracker.applyLiveEquity(latestExnessSnapshot, liveList)
         return due
     }

@@ -21,6 +21,8 @@ import com.sidecandle.app.broker.BrokerInstrumentQuote
 import com.sidecandle.app.broker.BrokerPendingOrder
 import com.sidecandle.app.broker.LiveEquityOverlay
 import com.sidecandle.app.broker.LivePositionMark
+import com.sidecandle.app.exnessapi.ExnessQuote
+import com.sidecandle.app.marketdata.LiveQuoteTick
 import com.sidecandle.app.broker.NewsFilterEngine
 import com.sidecandle.app.broker.NewsFilterState
 import com.sidecandle.app.broker.OrderExecutionFeedback
@@ -198,6 +200,8 @@ class SideCandleViewModel(application: Application) : AndroidViewModel(applicati
     val pendingClosingIdsFlow: StateFlow<Set<Long>> = autoTradingOrchestrator.pendingClosingIds
     val pendingOrderSideFlow: StateFlow<String?> = autoTradingOrchestrator.pendingOrderSide
     val isQuoteStreamingFlow: StateFlow<Boolean> = container.exnessTradingRepository.coordinator.isQuoteStreaming
+    val exnessLiveQuotesFlow: StateFlow<Map<String, ExnessQuote>> = container.exnessTradingRepository.coordinator.liveQuotes
+    val liveChartQuotesFlow: StateFlow<Map<String, LiveQuoteTick>> = marketDataEngine.liveTickQuotes
 
     private var lastStreamedChartSymbol: String = ""
 
@@ -451,7 +455,7 @@ class SideCandleViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
         viewModelScope.launch {
-            autoTradingOrchestrator.liveOpenPositions.collect { openPos ->
+            autoTradingOrchestrator.positionMetadataList.collect { openPos ->
                 _uiState.update { it.copy(openBrokerPositions = openPos) }
             }
         }
@@ -461,7 +465,7 @@ class SideCandleViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
         viewModelScope.launch {
-            autoTradingOrchestrator.accountSnapshot.collect { acc ->
+            autoTradingOrchestrator.liveBaseAccountSnapshot.collect { acc ->
                 _uiState.update { it.copy(brokerAccount = acc) }
             }
         }

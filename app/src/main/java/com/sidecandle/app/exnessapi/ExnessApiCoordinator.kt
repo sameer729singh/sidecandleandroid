@@ -18,6 +18,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Coordinates Side Candle <-> Python FastAPI Exness Gateway (zero broker keys on Android).
@@ -40,6 +41,11 @@ class ExnessApiCoordinator(
 
     @Volatile
     private var activeChartSymbol: String = ""
+
+    private val quotePollInFlight = AtomicBoolean(false)
+
+    @Volatile
+    private var lastUiQuotesSyncMs: Long = 0L
 
     private val _uiState = MutableStateFlow(ExnessApiUiState())
     val uiState: StateFlow<ExnessApiUiState> = _uiState.asStateFlow()
@@ -319,21 +325,26 @@ class ExnessApiCoordinator(
 
     private fun mergeStreamedQuotes(quotes: List<ExnessQuote>) {
         if (quotes.isEmpty()) return
-        val nextMap = _liveQuotes.value.toMutableMap()
-        var changed = false
+        val currentMap = _liveQuotes.value
+        var nextMap: MutableMap<String, ExnessQuote>? = null
         for (q in quotes) {
             val upper = q.instrument.uppercase(Locale.US)
             val base = ExnessSymbolMapper.normalizeUiBase(q.instrument)
-            val prev = nextMap[upper]
+            val prev = currentMap[upper]
             if (prev == null || prev.bid != q.bid || prev.ask != q.ask) {
-                nextMap[upper] = q
-                nextMap[base] = q
-                changed = true
+                val m = nextMap ?: currentMap.toMutableMap().also { nextMap = it }
+                m[upper] = q
+                m[base] = q
             }
         }
-        if (changed) {
-            _liveQuotes.value = nextMap
-            _uiState.update { curr -> curr.copy(quotesBySymbol = nextMap) }
+        val updated = nextMap ?: return
+        // Hot path: ONLY publish to _liveQuotes so root app UI does NOT recompose on every tick!
+        _liveQuotes.value = updated
+        // Sync quotesBySymbol inside _uiState at most once every 2.5s for non-hot legacy consumers (e.g. Settings).
+        val now = System.currentTimeMillis()
+        if (now - lastUiQuotesSyncMs >= UI_QUOTES_SYNC_THROTTLE_MS) {
+            lastUiQuotesSyncMs = now
+            _uiState.update { curr -> curr.copy(quotesBySymbol = updated) }
         }
     }
 
@@ -860,11 +871,17 @@ class ExnessApiCoordinator(
                 if (!curr.isBackendSignedIn || !curr.isConnected || !curr.exnessAuthenticated || currentSyms.isEmpty()) {
                     break
                 }
-                // Fallback to REST quote polling only while the WebSocket stream is not active.
-                if (!quoteWsClient.isStreaming.value) {
-                    refreshQuotes(currentSyms)
+                val startMs = System.currentTimeMillis()
+                // Fallback to non-overlapping fast REST quote fetch only while the WS stream is inactive.
+                if (!quoteWsClient.isStreaming.value && quotePollInFlight.compareAndSet(false, true)) {
+                    try {
+                        refreshQuotes(currentSyms)
+                    } finally {
+                        quotePollInFlight.set(false)
+                    }
                 }
-                delay(OPEN_POSITION_QUOTE_POLL_MS)
+                val elapsed = System.currentTimeMillis() - startMs
+                delay((OPEN_POSITION_QUOTE_POLL_MS - elapsed).coerceAtLeast(80L))
             }
         }
     }
@@ -924,7 +941,8 @@ class ExnessApiCoordinator(
     }
 
     companion object {
-        const val OPEN_POSITION_QUOTE_POLL_MS = 3_000L
+        const val OPEN_POSITION_QUOTE_POLL_MS = 350L
+        private const val UI_QUOTES_SYNC_THROTTLE_MS = 2_500L
         val DEFAULT_QUOTE_SYMBOLS = listOf("XAUUSD", "BTCUSD", "ETHUSD", "EURUSD", "GBPUSD", "USDJPY")
 
         fun normalizeBaseSymbol(raw: String): String =

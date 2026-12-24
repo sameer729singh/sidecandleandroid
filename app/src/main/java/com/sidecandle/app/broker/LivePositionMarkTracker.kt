@@ -71,6 +71,12 @@ class LivePositionMarkTracker(
     private val _uiMarksById = MutableStateFlow<Map<Long, LivePositionMark>>(emptyMap())
     val uiMarksById: StateFlow<Map<Long, LivePositionMark>> = _uiMarksById.asStateFlow()
 
+    @Volatile
+    private var lastLatencyLogMs: Long = 0L
+
+    @Volatile
+    private var emittedCountInWindow: Int = 0
+
     /**
      * Synchronizes the base open position list from Room without clobbering fresher
      * in-memory live marks for positions that remain open.
@@ -107,8 +113,8 @@ class LivePositionMarkTracker(
      * Marks ALL open positions (or only those matching [symbolFilter] when non-null) using
      * Exness-first quote resolution with live chart tick fallback.
      *
-     * Emits to [uiMarksById] and [livePositions] at most once per [uiThrottleMs] (trailing flush
-     * guarantees the latest Bid/Ask always lands without losing updates).
+     * Emits immediately on the first tick, then coalesces rapid bursts via [uiThrottleMs] (80ms)
+     * with trailing flush so updates stay well under 200ms without dropping the latest Bid/Ask.
      *
      * Returns the subset of updated positions whose Room writes are due under throttling.
      */
@@ -119,7 +125,10 @@ class LivePositionMarkTracker(
     ): List<BrokerPositionEntity> = synchronized(lock) {
         if (livePositionsById.isEmpty()) return emptyList()
         val now = clockMs()
+        val calcStartNs = System.nanoTime()
         var anyUiChange = false
+        var lastSource = "none"
+        var lastSymbol = ""
         val dueForPersist = mutableListOf<BrokerPositionEntity>()
 
         for ((id, pos) in livePositionsById.entries.toList()) {
@@ -139,6 +148,8 @@ class LivePositionMarkTracker(
             if (priceChanged || pnlChanged) {
                 livePositionsById[id] = marked
                 anyUiChange = true
+                lastSource = if (quote.fromExness) "exness" else "chart_ws"
+                lastSymbol = pos.symbol
 
                 val lastPersist = lastPersistedAtById[id] ?: 0L
                 if (now - lastPersist >= persistThrottleMs) {
@@ -151,6 +162,7 @@ class LivePositionMarkTracker(
         if (anyUiChange) {
             if (uiThrottleMs <= 0L || throttleScope == null || now - lastUiEmitMs >= uiThrottleMs) {
                 flushUiSnapshotLocked(now)
+                recordLatencyLocked(now, calcStartNs, lastSource, lastSymbol)
             } else {
                 hasPendingUiFlush = true
                 scheduleTrailingFlushLocked(waitMs = (uiThrottleMs - (now - lastUiEmitMs)).coerceAtLeast(16L))
@@ -182,6 +194,7 @@ class LivePositionMarkTracker(
     private fun flushUiSnapshotLocked(now: Long) {
         hasPendingUiFlush = false
         lastUiEmitMs = now
+        emittedCountInWindow++
         val snapshot = livePositionsById.values.toList()
         val markMap = HashMap<Long, LivePositionMark>(snapshot.size)
         for (p in snapshot) {
@@ -193,6 +206,29 @@ class LivePositionMarkTracker(
         }
         _uiMarksById.value = markMap
         _livePositions.value = snapshot
+    }
+
+    private fun recordLatencyLocked(nowMs: Long, calcStartNs: Long, source: String, symbol: String) {
+        if (nowMs - lastLatencyLogMs < 2_000L) return
+        val elapsedMs = (System.nanoTime() - calcStartNs) / 1_000_000.0
+        val count = emittedCountInWindow
+        emittedCountInWindow = 0
+        lastLatencyLogMs = nowMs
+        if (symbol.isNotBlank()) {
+            runCatching {
+                android.util.Log.d(
+                    "TickLatency",
+                    String.format(
+                        Locale.US,
+                        "src=%s sym=%s localCalcAndEmit=%.2fms emitsPer2s=%d",
+                        source,
+                        symbol,
+                        elapsedMs,
+                        count
+                    )
+                )
+            }
+        }
     }
 
     /**
@@ -242,7 +278,7 @@ class LivePositionMarkTracker(
 
     companion object {
         const val PERSIST_THROTTLE_MS = 2_500L
-        const val DEFAULT_UI_THROTTLE_MS = 120L
+        const val DEFAULT_UI_THROTTLE_MS = 80L
 
         /**
          * Resolves the best live Bid/Ask pair: Exness quote first, chart tick fallback.

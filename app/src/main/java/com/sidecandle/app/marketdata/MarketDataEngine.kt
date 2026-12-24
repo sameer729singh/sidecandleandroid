@@ -83,6 +83,12 @@ class MarketDataEngine(
     private val _liveTickEvents = MutableSharedFlow<LiveTickEvent>(extraBufferCapacity = 64)
     val liveTickEvents: SharedFlow<LiveTickEvent> = _liveTickEvents.asSharedFlow()
 
+    // Lightweight per-symbol latest tick map emitted instantaneously on every WS/quote tick (zero candle cloning).
+    private val _liveTickQuotes = MutableStateFlow<Map<String, LiveQuoteTick>>(emptyMap())
+    val liveTickQuotes: StateFlow<Map<String, LiveQuoteTick>> = _liveTickQuotes.asStateFlow()
+
+    @Volatile private var lastSnapshotTickEmitMs = 0L
+
     private val _activeBackgroundStreams = MutableStateFlow<Set<String>>(emptySet())
     val activeBackgroundStreams: StateFlow<Set<String>> = _activeBackgroundStreams.asStateFlow()
     private val backgroundStreamJobs = ConcurrentHashMap<String, Job>()
@@ -606,8 +612,7 @@ class MarketDataEngine(
         var cycles = 0
         var consecutiveFailures = 0
         while (currentCoroutineContext().isActive && generation == streamGeneration.get()) {
-            delay(3_500L)
-            if (generation != streamGeneration.get()) return
+            val pollStartMs = System.currentTimeMillis()
             cycles++
             val brokerQuote = runCatching { brokerLiveQuoteSupplier?.invoke(instrument.symbol) }.getOrNull()
             val quote = brokerQuote ?: provider.fetchLatestQuote(instrument)
@@ -633,7 +638,7 @@ class MarketDataEngine(
                 }
             }
             // Refresh full historical series every ~60 seconds to ensure zero drift or missed wicks
-            if (cycles % 15 == 0) {
+            if (cycles % 150 == 0) {
                 val res = provider.fetchHistoricalCandles(instrument, timeframe, 300)
                 if (generation != streamGeneration.get()) return
                 val clean = MarketDataValidator.sanitizeAndSortCandles(res.candles)
@@ -673,6 +678,8 @@ class MarketDataEngine(
                     }
                 }
             }
+            val elapsedMs = System.currentTimeMillis() - pollStartMs
+            delay((FAST_FALLBACK_POLL_MS - elapsedMs).coerceAtLeast(80L))
         }
     }
 
@@ -695,20 +702,33 @@ class MarketDataEngine(
         lastAcceptedTickMs = tick.timestampEpochMs
         lastAcceptedPrice = tick.lastPrice
 
+        // 0ms hot path: publish instant Bid/Ask tick map without cloning candle lists.
+        val symKey = instrument.symbol.uppercase(java.util.Locale.US)
+        val prevTicks = _liveTickQuotes.value
+        val prev = prevTicks[symKey]
+        if (prev == null || prev.bid != tick.bid || prev.ask != tick.ask) {
+            _liveTickQuotes.value = prevTicks + (symKey to tick)
+        }
+
+        val nowMs = System.currentTimeMillis()
+        val shouldUpdateSnapshot = (nowMs - lastSnapshotTickEmitMs) >= SNAPSHOT_CANDLE_THROTTLE_MS
         val (updatedCandles, closedCandle) = MarketDataValidator.applyTickToCandles(current.candles, tick, timeframe)
-        _snapshot.update { cur ->
-            if (generation != streamGeneration.get() ||
-                !cur.symbol.equals(instrument.symbol, ignoreCase = true) ||
-                cur.timeframe != timeframe
-            ) return@update cur
-            cur.copy(
-                candles = updatedCandles,
-                latestQuote = tick,
-                feedHealth = cur.feedHealth.copy(
-                    lastTickEpochMs = tick.timestampEpochMs,
-                    errorMessage = null
+        if (shouldUpdateSnapshot || closedCandle != null) {
+            lastSnapshotTickEmitMs = nowMs
+            _snapshot.update { cur ->
+                if (generation != streamGeneration.get() ||
+                    !cur.symbol.equals(instrument.symbol, ignoreCase = true) ||
+                    cur.timeframe != timeframe
+                ) return@update cur
+                cur.copy(
+                    candles = updatedCandles,
+                    latestQuote = tick,
+                    feedHealth = cur.feedHealth.copy(
+                        lastTickEpochMs = tick.timestampEpochMs,
+                        errorMessage = null
+                    )
                 )
-            )
+            }
         }
         _liveTickEvents.tryEmit(
             LiveTickEvent(
@@ -866,5 +886,10 @@ class MarketDataEngine(
     private fun closeActiveSocket() {
         runCatching { activeWebSocket?.close(1000, "Switching series") }
         activeWebSocket = null
+    }
+
+    companion object {
+        const val FAST_FALLBACK_POLL_MS = 400L
+        const val SNAPSHOT_CANDLE_THROTTLE_MS = 150L
     }
 }

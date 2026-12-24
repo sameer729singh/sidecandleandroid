@@ -93,12 +93,15 @@ import com.sidecandle.app.alerts.SmartAlertEngine
 import com.sidecandle.app.broker.BrokerExecutionOutcome
 import com.sidecandle.app.broker.BrokerInstrumentQuote
 import com.sidecandle.app.broker.BrokerPendingOrder
+import com.sidecandle.app.broker.InstrumentSymbolResolver
 import com.sidecandle.app.broker.LiveEquityOverlay
 import com.sidecandle.app.broker.LivePositionMark
 import com.sidecandle.app.broker.MarginCalculator
 import com.sidecandle.app.broker.OrderExecutionType
 import com.sidecandle.app.broker.TradeEstimate
 import com.sidecandle.app.db.BrokerPositionEntity
+import com.sidecandle.app.exnessapi.ExnessQuote
+import com.sidecandle.app.marketdata.LiveQuoteTick
 import com.sidecandle.app.ui.SideCandleUiState
 import kotlinx.coroutines.flow.StateFlow
 import com.sidecandle.app.ui.components.EmptyStateCard
@@ -169,6 +172,8 @@ fun ManualTradeScreen(
     pendingClosingIdsFlow: StateFlow<Set<Long>>? = null,
     pendingOrderSideFlow: StateFlow<String?>? = null,
     isQuoteStreamingFlow: StateFlow<Boolean>? = null,
+    exnessLiveQuotesFlow: StateFlow<Map<String, ExnessQuote>>? = null,
+    liveChartQuotesFlow: StateFlow<Map<String, LiveQuoteTick>>? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = SideCandleTheme.palette
@@ -289,9 +294,6 @@ fun ManualTradeScreen(
         account.floatingPnlUsd < 0.0 -> BearishCrimson
         else -> MaterialTheme.colorScheme.onSurface
     }
-
-    val bidFlash = rememberPriceFlash(liveQuote?.bid)
-    val askFlash = rememberPriceFlash(liveQuote?.ask)
 
     var showToast by remember { mutableStateOf(false) }
     var lastToastMsg by remember { mutableStateOf("") }
@@ -513,11 +515,11 @@ fun ManualTradeScreen(
                             color = palette.textMuted,
                             modifier = Modifier.weight(1f)
                         )
-                        StatusBadge(
-                            label = liveQuote?.let { "${String.format(Locale.US, "%.1f", it.spreadPoints)} pts" } ?: "Live",
-                            containerColor = palette.cardSurface,
-                            contentColor = palette.textSecondary,
-                            borderColor = palette.hairline
+                        LiveSpreadBadgeLeaf(
+                            activeSymbol = activeSymbol,
+                            fallbackSpreadPts = liveQuote?.spreadPoints,
+                            exnessLiveQuotesFlow = exnessLiveQuotesFlow,
+                            liveChartQuotesFlow = liveChartQuotesFlow
                         )
                     }
                 }
@@ -562,101 +564,17 @@ fun ManualTradeScreen(
                     }
                 }
 
-                // V3.0 Single Segmented Direction Pill Strip (SELL [bid] | BUY [ask])
-                Surface(
-                    shape = CircleShape,
-                    color = palette.inputSurface,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        val sellSelected = selectedDirection == "SELL"
-                        Surface(
-                            onClick = { selectedDirection = "SELL" },
-                            shape = CircleShape,
-                            color = if (sellSelected) palette.coral else Color.Transparent,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxSize()
-                                .testTag("manual_direction_sell_card")
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .drawWithCache {
-                                        onDrawBehind {
-                                            val a = bidFlash.alpha.value
-                                            if (!sellSelected && a > 0.01f) {
-                                                val tint = if (bidFlash.isUptick.value) palette.emerald else palette.coral
-                                                drawRect(color = tint, alpha = a * 0.16f)
-                                            }
-                                        }
-                                    }
-                                    .padding(horizontal = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                Text(
-                                    text = "SELL  ",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (sellSelected) Color.White else palette.textSecondary
-                                )
-                                OdometerText(
-                                    text = liveQuote?.let { SmartAlertEngine.formatPrice(it.bid) } ?: "--",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold).tabular(),
-                                    color = if (sellSelected) Color.White else palette.coral
-                                )
-                            }
-                        }
-
-                        val buySelected = selectedDirection == "BUY"
-                        Surface(
-                            onClick = { selectedDirection = "BUY" },
-                            shape = CircleShape,
-                            color = if (buySelected) palette.emerald else Color.Transparent,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxSize()
-                                .testTag("manual_direction_buy_card")
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .drawWithCache {
-                                        onDrawBehind {
-                                            val a = askFlash.alpha.value
-                                            if (!buySelected && a > 0.01f) {
-                                                val tint = if (askFlash.isUptick.value) palette.emerald else palette.coral
-                                                drawRect(color = tint, alpha = a * 0.16f)
-                                            }
-                                        }
-                                    }
-                                    .padding(horizontal = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                Text(
-                                    text = "BUY  ",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (buySelected) Color.White else palette.textSecondary
-                                )
-                                OdometerText(
-                                    text = liveQuote?.let { SmartAlertEngine.formatPrice(it.ask) } ?: "--",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold).tabular(),
-                                    color = if (buySelected) Color.White else palette.emerald
-                                )
-                            }
-                        }
-                    }
-                }
+                // V3.0 Scoped Live Segmented Direction Pill Strip (SELL [bid] | BUY [ask])
+                // Collects hot WS quote StateFlows locally so ticks NEVER recompose the full Trade screen.
+                LiveBidAskStripLeaf(
+                    activeSymbol = activeSymbol,
+                    selectedDirection = selectedDirection,
+                    fallbackBid = liveQuote?.bid,
+                    fallbackAsk = liveQuote?.ask,
+                    exnessLiveQuotesFlow = exnessLiveQuotesFlow,
+                    liveChartQuotesFlow = liveChartQuotesFlow,
+                    onSelectDirection = { selectedDirection = it }
+                )
 
                 // Segmented Sizing Toggle (subtle emerald-tinted active segment)
                 SegmentedPillSwitch(
@@ -1375,6 +1293,177 @@ private fun CompactStatItem(
             fontWeight = FontWeight.SemiBold,
             color = valueColor
         )
+    }
+}
+
+private fun resolveLiveBidAskAndSpread(
+    activeSymbol: String,
+    exnessQuotes: Map<String, ExnessQuote>?,
+    chartQuotes: Map<String, LiveQuoteTick>?,
+    fallbackBid: Double?,
+    fallbackAsk: Double?,
+    fallbackSpreadPts: Double?
+): Triple<Double?, Double?, Double?> {
+    val upper = activeSymbol.trim().uppercase(Locale.US)
+    val exMatch = exnessQuotes?.get(upper)
+        ?: exnessQuotes?.entries?.firstOrNull { InstrumentSymbolResolver.isSameInstrument(it.key, upper) }?.value
+    if (exMatch != null && exMatch.bidDouble > 0.0 && exMatch.askDouble > 0.0) {
+        val sp = exMatch.spreadPoints.toDoubleOrNull()
+        return Triple(exMatch.bidDouble, exMatch.askDouble, sp ?: fallbackSpreadPts)
+    }
+    val chartMatch = chartQuotes?.get(upper)
+        ?: chartQuotes?.entries?.firstOrNull { InstrumentSymbolResolver.isSameInstrument(it.key, upper) }?.value
+    if (chartMatch != null && chartMatch.bid > 0.0 && chartMatch.ask > 0.0) {
+        val pt = MarginCalculator.pointSize(upper, (chartMatch.bid + chartMatch.ask) / 2.0)
+        val sp = if (pt > 0.0) ((chartMatch.ask - chartMatch.bid) / pt).coerceAtLeast(0.0) else fallbackSpreadPts
+        return Triple(chartMatch.bid, chartMatch.ask, sp)
+    }
+    return Triple(fallbackBid, fallbackAsk, fallbackSpreadPts)
+}
+
+@Composable
+private fun LiveSpreadBadgeLeaf(
+    activeSymbol: String,
+    fallbackSpreadPts: Double?,
+    exnessLiveQuotesFlow: StateFlow<Map<String, ExnessQuote>>?,
+    liveChartQuotesFlow: StateFlow<Map<String, LiveQuoteTick>>?
+) {
+    val palette = SideCandleTheme.palette
+    val exMap = exnessLiveQuotesFlow?.collectAsStateWithLifecycle()?.value
+    val chartMap = liveChartQuotesFlow?.collectAsStateWithLifecycle()?.value
+    val (_, _, spreadPts) = resolveLiveBidAskAndSpread(
+        activeSymbol = activeSymbol,
+        exnessQuotes = exMap,
+        chartQuotes = chartMap,
+        fallbackBid = null,
+        fallbackAsk = null,
+        fallbackSpreadPts = fallbackSpreadPts
+    )
+    StatusBadge(
+        label = spreadPts?.let { "${String.format(Locale.US, "%.1f", it)} pts" } ?: "Live",
+        containerColor = palette.cardSurface,
+        contentColor = palette.textSecondary,
+        borderColor = palette.hairline
+    )
+}
+
+@Composable
+private fun LiveBidAskStripLeaf(
+    activeSymbol: String,
+    selectedDirection: String,
+    fallbackBid: Double?,
+    fallbackAsk: Double?,
+    exnessLiveQuotesFlow: StateFlow<Map<String, ExnessQuote>>?,
+    liveChartQuotesFlow: StateFlow<Map<String, LiveQuoteTick>>?,
+    onSelectDirection: (String) -> Unit
+) {
+    val palette = SideCandleTheme.palette
+    val exMap = exnessLiveQuotesFlow?.collectAsStateWithLifecycle()?.value
+    val chartMap = liveChartQuotesFlow?.collectAsStateWithLifecycle()?.value
+    val (bid, ask, _) = resolveLiveBidAskAndSpread(
+        activeSymbol = activeSymbol,
+        exnessQuotes = exMap,
+        chartQuotes = chartMap,
+        fallbackBid = fallbackBid,
+        fallbackAsk = fallbackAsk,
+        fallbackSpreadPts = null
+    )
+    val bidFlash = rememberPriceFlash(bid)
+    val askFlash = rememberPriceFlash(ask)
+
+    Surface(
+        shape = CircleShape,
+        color = palette.inputSurface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            val sellSelected = selectedDirection == "SELL"
+            Surface(
+                onClick = { onSelectDirection("SELL") },
+                shape = CircleShape,
+                color = if (sellSelected) palette.coral else Color.Transparent,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize()
+                    .testTag("manual_direction_sell_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            onDrawBehind {
+                                val a = bidFlash.alpha.value
+                                if (!sellSelected && a > 0.01f) {
+                                    val tint = if (bidFlash.isUptick.value) palette.emerald else palette.coral
+                                    drawRect(color = tint, alpha = a * 0.16f)
+                                }
+                            }
+                        }
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = "SELL  ",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = if (sellSelected) Color.White else palette.textSecondary
+                    )
+                    OdometerText(
+                        text = bid?.let { SmartAlertEngine.formatPrice(it) } ?: "--",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold).tabular(),
+                        color = if (sellSelected) Color.White else palette.coral
+                    )
+                }
+            }
+
+            val buySelected = selectedDirection == "BUY"
+            Surface(
+                onClick = { onSelectDirection("BUY") },
+                shape = CircleShape,
+                color = if (buySelected) palette.emerald else Color.Transparent,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize()
+                    .testTag("manual_direction_buy_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            onDrawBehind {
+                                val a = askFlash.alpha.value
+                                if (!buySelected && a > 0.01f) {
+                                    val tint = if (askFlash.isUptick.value) palette.emerald else palette.coral
+                                    drawRect(color = tint, alpha = a * 0.16f)
+                                }
+                            }
+                        }
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = "BUY  ",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = if (buySelected) Color.White else palette.textSecondary
+                    )
+                    OdometerText(
+                        text = ask?.let { SmartAlertEngine.formatPrice(it) } ?: "--",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold).tabular(),
+                        color = if (buySelected) Color.White else palette.emerald
+                    )
+                }
+            }
+        }
     }
 }
 

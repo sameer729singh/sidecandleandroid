@@ -294,6 +294,41 @@ def create_app(
     async def diagnostics(_user: AuthenticatedUser = Depends(require_user)) -> DiagnosticsResponse:
         return await service.run_diagnostics()
 
+    # Shared short-TTL quote cache prevents hammering Exness when multiple WS clients subscribe.
+    quote_cache: dict[tuple[str, ...], tuple[float, list[dict[str, object]]]] = {}
+    quote_cache_locks: dict[tuple[str, ...], asyncio.Lock] = {}
+
+    async def fetch_quotes_cached(active_syms: list[str]) -> list[dict[str, object]]:
+        cache_key = tuple(sorted(s.upper() for s in active_syms))
+        cached = quote_cache.get(cache_key)
+        now_mono = time.monotonic()
+        if cached is not None and (now_mono - cached[0]) < 0.09:
+            return cached[1]
+        lock = quote_cache_locks.get(cache_key)
+        if lock is None:
+            lock = asyncio.Lock()
+            quote_cache_locks[cache_key] = lock
+        async with lock:
+            cached = quote_cache.get(cache_key)
+            now_mono = time.monotonic()
+            if cached is not None and (now_mono - cached[0]) < 0.09:
+                return cached[1]
+            raw_quotes = await service.get_quotes(active_syms)
+            server_ts_ms = int(time.time() * 1000)
+            serialized: list[dict[str, object]] = [
+                {
+                    "instrument": q.instrument,
+                    "bid": q.bid,
+                    "ask": q.ask,
+                    "spread_points": q.spread_points,
+                    "timestamp_ms": q.timestamp_ms,
+                    "server_ts_ms": server_ts_ms,
+                }
+                for q in raw_quotes
+            ]
+            quote_cache[cache_key] = (time.monotonic(), serialized)
+            return serialized
+
     @app.websocket("/api/v1/exness/ws/quotes")
     async def ws_market_quotes(websocket: WebSocket) -> None:
         await websocket.accept()
@@ -319,7 +354,7 @@ def create_app(
         finally:
             db.close()
 
-        await websocket.send_json({"type": "ready", "user_id": user.uid})
+        await websocket.send_json({"type": "ready", "user_id": user.uid, "interval_ms": 120})
 
         subscribed: list[str] = []
         last_sent: dict[str, tuple[str, str]] = {}
@@ -361,36 +396,35 @@ def create_app(
                 stop_event.set()
 
         async def stream_loop() -> None:
+            target_interval_s = 0.12
             try:
                 while not stop_event.is_set():
                     active_syms = list(subscribed)
                     if not active_syms:
-                        await asyncio.sleep(0.25)
+                        await asyncio.sleep(0.10)
                         continue
+                    cycle_start = time.monotonic()
                     try:
-                        quotes = await service.get_quotes(active_syms)
+                        quotes = await fetch_quotes_cached(active_syms)
                     except Exception:
-                        await asyncio.sleep(1.5)
+                        await asyncio.sleep(0.35)
                         continue
 
                     changed: list[dict[str, object]] = []
                     for q in quotes:
-                        key = q.instrument.upper()
-                        pair = (q.bid, q.ask)
+                        key = str(q["instrument"]).upper()
+                        pair = (str(q["bid"]), str(q["ask"]))
                         if last_sent.get(key) != pair:
                             last_sent[key] = pair
-                            changed.append(
-                                {
-                                    "instrument": q.instrument,
-                                    "bid": q.bid,
-                                    "ask": q.ask,
-                                    "spread_points": q.spread_points,
-                                    "timestamp_ms": q.timestamp_ms,
-                                }
-                            )
+                            changed.append(q)
                     if changed:
-                        await websocket.send_json({"type": "quotes", "quotes": changed})
-                    await asyncio.sleep(0.75)
+                        await websocket.send_json({
+                            "type": "quotes",
+                            "quotes": changed,
+                            "server_ts_ms": int(time.time() * 1000),
+                        })
+                    elapsed = time.monotonic() - cycle_start
+                    await asyncio.sleep(max(0.03, target_interval_s - elapsed))
             except WebSocketDisconnect:
                 stop_event.set()
             except Exception:
