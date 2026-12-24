@@ -96,7 +96,7 @@ import com.sidecandle.app.broker.TradeOrigin
 import com.sidecandle.app.cloud.JournalTagCatalog
 import com.sidecandle.app.cloud.TradeHistoryBackup
 import com.sidecandle.app.cloud.TradeJournalEntry
-import com.sidecandle.app.cloud.sanitizeFirestoreDocId
+import com.sidecandle.app.cloud.sanitizeDocumentKey
 import com.sidecandle.app.db.BrokerPositionEntity
 import com.sidecandle.app.db.BrokerSignalEntity
 import com.sidecandle.app.db.TradeHistoryEntity
@@ -208,7 +208,7 @@ fun HistoryScreen(
     val tradeModeFilter = runCatching { TradeModeFilter.valueOf(tradeModeFilterName) }.getOrDefault(TradeModeFilter.ALL)
 
     fun tradeKeyForPosition(pos: BrokerPositionEntity): String =
-        sanitizeFirestoreDocId(pos.brokerOrderId.ifBlank { "pos_${pos.id}" }, "trd")
+        sanitizeDocumentKey(pos.brokerOrderId.ifBlank { "pos_${pos.id}" }, "trd")
 
     val tradeInstruments = remember(closedBrokerPositions, cloudTradeBackups, trades, openBrokerPositions) {
         (closedBrokerPositions.map { it.symbol } +
@@ -263,7 +263,7 @@ fun HistoryScreen(
 
     val restoredCloudBackups = remember(cloudTradeBackups, localClosedKeys, tradeDateFilter, tradeModeFilter, tradeInstrumentFilter, setupTagFilter, journalByTradeKey) {
         cloudTradeBackups.filter { backup ->
-            val key = sanitizeFirestoreDocId(backup.brokerOrderId.ifBlank { backup.id }, "trd")
+            val key = sanitizeDocumentKey(backup.brokerOrderId.ifBlank { backup.id }, "trd")
             key !in localClosedKeys &&
                 matchesDate(backup.closedAtEpochMs) &&
                 matchesMode(backup.strategyName) &&
@@ -355,7 +355,7 @@ fun HistoryScreen(
             cloudBackups = cloudTradeBackups,
             legacyTrades = trades,
             keyProvider = { tradeKeyForPosition(it) },
-            backupKeyProvider = { sanitizeFirestoreDocId(it.brokerOrderId.ifBlank { it.id }, "trd") }
+            backupKeyProvider = { sanitizeDocumentKey(it.brokerOrderId.ifBlank { it.id }, "trd") }
         )
     }
     val analyticsSummary = remember(normalizedAllTrades, equityTimeframe, currentEquityUsd) {
@@ -833,7 +833,7 @@ fun HistoryScreen(
                             }
                         }
                         itemsIndexed(restoredCloudBackups, key = { _, b -> "cloud_${b.brokerOrderId.ifBlank { b.id }}" }) { idx, backup ->
-                            val tradeKey = sanitizeFirestoreDocId(backup.brokerOrderId.ifBlank { backup.id }, "trd")
+                            val tradeKey = sanitizeDocumentKey(backup.brokerOrderId.ifBlank { backup.id }, "trd")
                             StaggeredFadeSlideItem(index = idx, key = "cloud_anim_${tradeKey}_$tradeDateFilterName") {
                                 CloudBackupTradeRowCard(
                                     backup = backup,

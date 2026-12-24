@@ -168,7 +168,9 @@ data class ExnessApiHistoryEntry(
 data class ExnessApiUiState(
     val settings: ExnessApiSettings = ExnessApiSettings(),
     val signedInEmail: String = "",
-    val isFirebaseSignedIn: Boolean = false,
+    val isBackendSignedIn: Boolean = false,
+    val isBackendHealthy: Boolean? = null,
+    val backendHealthMessage: String = "",
     val isConnecting: Boolean = false,
     val isConnected: Boolean = false,
     val exnessAuthenticated: Boolean = false,

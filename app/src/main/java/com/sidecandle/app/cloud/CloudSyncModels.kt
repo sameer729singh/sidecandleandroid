@@ -1,15 +1,10 @@
 package com.sidecandle.app.cloud
 
 import androidx.annotation.Keep
-import com.google.firebase.Timestamp
-import com.google.firebase.firestore.DocumentId
-import com.google.firebase.firestore.IgnoreExtraProperties
-import com.google.firebase.firestore.ServerTimestamp
 
 @Keep
-@IgnoreExtraProperties
 data class TradeJournalEntry(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val userId: String = "",
     val tradeKey: String = "",
     val symbol: String = "",
@@ -18,16 +13,15 @@ data class TradeJournalEntry(
     val disciplineTags: List<String> = emptyList(),
     val rating: Long = 0L,
     val notes: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAtEpochMs: Long? = null,
+    val updatedAtEpochMs: Long? = null
 ) {
     val ratingInt: Int get() = rating.toInt().coerceIn(0, 5)
 }
 
 @Keep
-@IgnoreExtraProperties
 data class TradeHistoryBackup(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val userId: String = "",
     val brokerOrderId: String = "",
     val symbol: String = "",
@@ -39,24 +33,22 @@ data class TradeHistoryBackup(
     val strategyName: String = "Manual Order",
     val openedAtEpochMs: Long = 0L,
     val closedAtEpochMs: Long = 0L,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAtEpochMs: Long? = null,
+    val updatedAtEpochMs: Long? = null
 )
 
 @Keep
-@IgnoreExtraProperties
 data class WatchlistPreference(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val userId: String = "",
     val favoriteSymbols: List<String> = emptyList(),
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAtEpochMs: Long? = null,
+    val updatedAtEpochMs: Long? = null
 )
 
 @Keep
-@IgnoreExtraProperties
 data class TradingBotCloud(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val userId: String = "",
     val botId: String = "",
     val name: String = "",
@@ -73,14 +65,13 @@ data class TradingBotCloud(
     val maxOpenTrades: Long = 3L,
     val maxDailyLossUsd: Double = 250.0,
     val versionNumber: Long = 1L,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAtEpochMs: Long? = null,
+    val updatedAtEpochMs: Long? = null
 )
 
 @Keep
-@IgnoreExtraProperties
 data class BotVersionSnapshot(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val userId: String = "",
     val versionId: String = "",
     val botId: String = "",
@@ -89,13 +80,12 @@ data class BotVersionSnapshot(
     val language: String = "PYTHON_MT5_BOT",
     val code: String = "",
     val changeNote: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null
+    val createdAtEpochMs: Long? = null
 )
 
 @Keep
-@IgnoreExtraProperties
 data class BotRunSummary(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val userId: String = "",
     val runId: String = "",
     val botId: String = "",
@@ -109,8 +99,8 @@ data class BotRunSummary(
     val winRatePercent: Double = 0.0,
     val maxDrawdownPercent: Double = 0.0,
     val summaryNote: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAtEpochMs: Long? = null,
+    val updatedAtEpochMs: Long? = null
 )
 
 object JournalTagCatalog {
@@ -149,7 +139,7 @@ object JournalTagCatalog {
     )
 }
 
-fun sanitizeFirestoreDocId(raw: String, fallbackPrefix: String = "doc"): String {
+fun sanitizeDocumentKey(raw: String, fallbackPrefix: String = "doc"): String {
     val cleaned = raw.trim()
         .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
         .take(120)

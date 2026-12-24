@@ -1,50 +1,80 @@
-"""Side Candle Exness FastAPI Backend — HTTPS + Firebase Auth protected broker gateway."""
+"""Side Candle Exness FastAPI Backend — Native JWT Auth (Argon2id) + Exness Trader API v1.0.2."""
 
 from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
-from typing import Callable
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
+from fastapi import Depends, FastAPI, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.auth import make_auth_dependency, verify_firebase_id_token
+from app.auth import (
+    AuthRateLimiter,
+    authenticate_user,
+    make_auth_dependency,
+    register_user,
+    revoke_refresh_token,
+    rotate_refresh_token,
+)
 from app.config import Settings, load_settings
+from app.database import Database
 from app.errors import ExnessUpstreamError
 from app.exness_service import ExnessApiService
 from app.models import (
     AuthenticatedUser,
+    AuthTokenResponse,
     BalanceResponse,
     ClosePositionRequest,
     ConnectionStatusResponse,
     DealsResponse,
     DiagnosticsResponse,
+    HealthResponse,
+    LoginRequest,
+    LogoutRequest,
+    MessageResponse,
     OrderExecutionResponse,
     OrderRequest,
+    RefreshTokenRequest,
+    RegisterRequest,
+    RootResponse,
+    UserProfileResponse,
 )
 from app.security import scrub_secrets
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "").strip()
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
 
 
 def create_app(
     settings: Settings | None = None,
     exness_service: ExnessApiService | None = None,
-    token_verifier: Callable[[str, Settings], AuthenticatedUser] = verify_firebase_id_token,
+    database: Database | None = None,
 ) -> FastAPI:
     active_settings = settings or load_settings()
     logging.basicConfig(level=getattr(logging, active_settings.log_level, logging.INFO))
+
+    db_wrapper = database or Database(active_settings.database_url)
+    db_wrapper.init_db()
     service = exness_service or ExnessApiService(active_settings)
+    rate_limiter = AuthRateLimiter(max_requests=25, window_seconds=60)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        db_wrapper.init_db()
         yield
         await service.aclose()
+        if database is None:
+            db_wrapper.dispose()
 
     app = FastAPI(
         title="Side Candle Exness API Gateway",
-        version="1.0.0",
-        description="Server-side Ed25519 Exness Trader API v1.0.2 proxy secured by Firebase ID Tokens.",
+        version="2.0.0",
+        description="Native JWT + Argon2id authenticated server-side Ed25519 Exness Trader API v1.0.2 gateway.",
         lifespan=lifespan,
     )
 
@@ -57,7 +87,7 @@ def create_app(
             allow_headers=["Authorization", "Content-Type"],
         )
 
-    require_user = make_auth_dependency(lambda: active_settings, verifier=token_verifier)
+    require_user = make_auth_dependency(lambda: active_settings, lambda: db_wrapper)
 
     @app.exception_handler(ExnessUpstreamError)
     async def handle_upstream_error(_request: Request, exc: ExnessUpstreamError) -> JSONResponse:
@@ -87,10 +117,78 @@ def create_app(
             content={"error_code": "INTERNAL_ERROR", "detail": "Unexpected server error occurred."},
         )
 
-    @app.get("/health", tags=["System"])
-    async def health() -> dict[str, str]:
-        return {"status": "ok"}
+    # ── Public Root & Health Check (accessible without authentication) ───────
+    @app.get("/", response_model=RootResponse, tags=["System"])
+    async def root() -> RootResponse:
+        return RootResponse(
+            status="ok",
+            service="Side Candle FastAPI",
+            version="2.0.0",
+            health_url="/health",
+        )
 
+    @app.get("/health", response_model=HealthResponse, tags=["System"])
+    async def health() -> JSONResponse:
+        db_ok = db_wrapper.ping()
+        payload = HealthResponse(
+            status="ok" if db_ok else "degraded",
+            service="Side Candle FastAPI",
+            database="connected" if db_ok else "disconnected",
+            database_ok=db_ok,
+            auth_mode="jwt",
+            exness_configured=active_settings.is_exness_configured,
+            account_id_masked=active_settings.masked_account_id(),
+            version="2.0.0",
+        )
+        return JSONResponse(
+            status_code=status.HTTP_200_OK if db_ok else status.HTTP_503_SERVICE_UNAVAILABLE,
+            content=payload.model_dump(),
+        )
+
+    # ── Native Authentication Routes (Argon2id + Rotating JWT) ──────────────
+    @app.post(
+        "/api/v1/auth/register",
+        response_model=AuthTokenResponse,
+        status_code=status.HTTP_201_CREATED,
+        tags=["Auth"],
+    )
+    async def auth_register(body: RegisterRequest, request: Request) -> AuthTokenResponse:
+        rate_limiter.check(f"register:{_client_ip(request)}")
+        with db_wrapper.session() as db:
+            return register_user(body.email, body.password, body.full_name, active_settings, db)
+
+    @app.post("/api/v1/auth/login", response_model=AuthTokenResponse, tags=["Auth"])
+    async def auth_login(body: LoginRequest, request: Request) -> AuthTokenResponse:
+        rate_limiter.check(f"login:{_client_ip(request)}")
+        with db_wrapper.session() as db:
+            return authenticate_user(body.email, body.password, active_settings, db)
+
+    @app.post("/api/v1/auth/refresh", response_model=AuthTokenResponse, tags=["Auth"])
+    async def auth_refresh(body: RefreshTokenRequest, request: Request) -> AuthTokenResponse:
+        rate_limiter.check(f"refresh:{_client_ip(request)}")
+        with db_wrapper.session() as db:
+            return rotate_refresh_token(body.refresh_token, active_settings, db)
+
+    @app.post("/api/v1/auth/logout", response_model=MessageResponse, tags=["Auth"])
+    async def auth_logout(
+        body: LogoutRequest | None = None,
+        user: AuthenticatedUser = Depends(require_user),
+    ) -> MessageResponse:
+        payload = body or LogoutRequest()
+        with db_wrapper.session() as db:
+            revoke_refresh_token(
+                raw_refresh_token=payload.refresh_token,
+                user_id=user.uid,
+                db=db,
+                logout_all=payload.logout_all_devices,
+            )
+        return MessageResponse(ok=True, message="Signed out and refresh token revoked.")
+
+    @app.get("/api/v1/auth/me", response_model=UserProfileResponse, tags=["Auth"])
+    async def auth_me(user: AuthenticatedUser = Depends(require_user)) -> UserProfileResponse:
+        return UserProfileResponse(id=user.uid, email=user.email, full_name=user.full_name)
+
+    # ── Protected Exness API Routes (strictly require JWT access token) ─────
     @app.post("/api/v1/exness/connect", response_model=ConnectionStatusResponse, tags=["Exness"])
     async def connect_account(_user: AuthenticatedUser = Depends(require_user)) -> ConnectionStatusResponse:
         return await service.connect(force_rediscover=True)

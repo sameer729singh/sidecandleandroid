@@ -226,12 +226,10 @@ object LocalRunnerClient {
 
 /**
  * Unified non-blocking dispatcher for live bot signals & test signals.
- * Delivers primarily over direct local HTTP to the Playwright desktop companion,
- * and optionally mirrors non-secret records to Firestore when signed in.
+ * Delivers over direct local HTTP to the Playwright desktop companion.
  */
 class LiveSignalDispatcher(
     private val prefsProvider: () -> ExnessDemoBridgePrefs,
-    private val firestoreBridgeProvider: () -> BotSignalBridge? = { null },
     private val userIdProvider: () -> String? = { null }
 ) {
     private val _health = MutableStateFlow(RunnerHealthStatus())
@@ -308,24 +306,6 @@ class LiveSignalDispatcher(
             stopLossPrice = stopLossPrice,
             takeProfitPrice = takeProfitPrice
         )
-
-        // Secondary best-effort non-secret Firestore mirror (never blocks or fails local delivery)
-        val uid = userIdProvider()?.trim().orEmpty()
-        val fsBridge = firestoreBridgeProvider()
-        if (uid.isNotEmpty() && fsBridge != null) {
-            runCatching {
-                fsBridge.publishSignal(
-                    uid = uid,
-                    strategyName = strategyName,
-                    symbol = normSymbol,
-                    side = normSide,
-                    candleTimestampMs = candleTimestampMs,
-                    lotSize = resolvedLot,
-                    stopLossPrice = stopLossPrice,
-                    takeProfitPrice = takeProfitPrice
-                )
-            }
-        }
 
         val now = System.currentTimeMillis()
         val event = if (pcResult.isSuccess) {

@@ -1,25 +1,20 @@
 package com.sidecandle.app.cloud
 
-import android.util.Log
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
-import com.google.firebase.firestore.FirebaseFirestoreException
+import com.sidecandle.app.db.BotVersionEntity
 import com.sidecandle.app.db.BrokerPositionEntity
+import com.sidecandle.app.db.CustomStrategyEntity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 
 data class CloudSyncUiState(
     val userId: String = "",
-    val isLoading: Boolean = true,
+    val isLoading: Boolean = false,
     val isSyncing: Boolean = false,
     val journalByTradeKey: Map<String, TradeJournalEntry> = emptyMap(),
     val cloudTradeBackups: List<TradeHistoryBackup> = emptyList(),
@@ -31,119 +26,17 @@ data class CloudSyncUiState(
     val errorMessage: String? = null
 )
 
+/**
+ * Local in-memory state controller for journals, trade snapshots, bot summaries,
+ * and watchlist metadata (replacing the removed cloud SDK sync layer).
+ * All durable trading records continue to persist in the local Room database.
+ */
 class CloudSyncViewModel(
-    private val repository: CloudSyncRepository,
-    private val currentUserId: String,
-    private val errorLogger: (String, Throwable) -> Unit = { msg, err ->
-        runCatching { Log.w(TAG, msg, err) }
-    }
+    private val currentUserId: String
 ) : ViewModel() {
 
-    private val _transientState = MutableStateFlow(TransientSyncState())
-    private val _streamErrors = MutableStateFlow<Map<String, String>>(emptyMap())
-    private val _loadedStreamsCount = MutableStateFlow(0)
-    private val backedUpOrderIds = mutableSetOf<String>()
-
-    private val journalsFlow = isolateStream("Journal", emptyList<TradeJournalEntry>()) {
-        repository.observeJournalEntries(currentUserId)
-    }
-    private val tradeBackupsFlow = isolateStream("Trades", emptyList<TradeHistoryBackup>()) {
-        repository.observeTradeBackups(currentUserId)
-    }
-    private val favoritesFlow = isolateStream<List<String>?>("Watchlist", null) {
-        repository.observeWatchlistFavorites(currentUserId)
-    }
-    private val botsFlow = isolateStream("Bots", emptyList<TradingBotCloud>()) {
-        repository.observeBots(currentUserId)
-    }
-    private val botVersionsFlow = isolateStream("Bot Versions", emptyList<BotVersionSnapshot>()) {
-        repository.observeBotVersions(currentUserId)
-    }
-    private val botRunsFlow = isolateStream("Bot Runs", emptyList<BotRunSummary>()) {
-        repository.observeBotRuns(currentUserId)
-    }
-
-    private fun <T> isolateStream(
-        streamName: String,
-        initialValue: T,
-        sourceFactory: () -> Flow<T>
-    ): StateFlow<T> {
-        val state = MutableStateFlow(initialValue)
-        var counted = false
-        viewModelScope.launch {
-            isolateCloudStream(
-                streamName = streamName,
-                source = sourceFactory(),
-                onError = { name, msg, err ->
-                    errorLogger("Cloud sync stream '$name' error", err)
-                    _streamErrors.update { it + (name to msg) }
-                    if (!counted) {
-                        counted = true
-                        _loadedStreamsCount.update { it + 1 }
-                    }
-                },
-                onValue = { name, value ->
-                    state.value = value
-                    _streamErrors.update { it - name }
-                    if (!counted) {
-                        counted = true
-                        _loadedStreamsCount.update { it + 1 }
-                    }
-                }
-            )
-        }
-        return state.asStateFlow()
-    }
-
-    val uiState: StateFlow<CloudSyncUiState> = combine(
-        journalsFlow,
-        tradeBackupsFlow,
-        favoritesFlow,
-        botsFlow,
-        botVersionsFlow,
-        botRunsFlow,
-        _transientState,
-        _streamErrors,
-        _loadedStreamsCount
-    ) { values ->
-        @Suppress("UNCHECKED_CAST")
-        val journals = values[0] as List<TradeJournalEntry>
-        @Suppress("UNCHECKED_CAST")
-        val backups = values[1] as List<TradeHistoryBackup>
-        @Suppress("UNCHECKED_CAST")
-        val favorites = values[2] as List<String>?
-        @Suppress("UNCHECKED_CAST")
-        val bots = values[3] as List<TradingBotCloud>
-        @Suppress("UNCHECKED_CAST")
-        val versions = values[4] as List<BotVersionSnapshot>
-        @Suppress("UNCHECKED_CAST")
-        val runs = values[5] as List<BotRunSummary>
-        val transient = values[6] as TransientSyncState
-        @Suppress("UNCHECKED_CAST")
-        val streamErrors = values[7] as Map<String, String>
-        val loadedCount = values[8] as Int
-
-        val combinedError = transient.errorMessage ?: streamErrors.values.firstOrNull()
-        CloudSyncUiState(
-            userId = currentUserId,
-            isLoading = loadedCount == 0,
-            isSyncing = transient.isSyncing,
-            journalByTradeKey = journals.associateBy { it.tradeKey },
-            cloudTradeBackups = backups,
-            cloudFavoriteSymbols = favorites,
-            cloudBots = bots,
-            cloudBotVersions = versions,
-            cloudBotRuns = runs,
-            lastSyncedEpochMs = transient.lastSyncedEpochMs
-                ?: bots.firstOrNull()?.updatedAt?.toDate()?.time
-                ?: backups.firstOrNull()?.updatedAt?.toDate()?.time,
-            errorMessage = combinedError
-        )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000L),
-        initialValue = CloudSyncUiState(userId = currentUserId, isLoading = true)
-    )
+    private val _uiState = MutableStateFlow(CloudSyncUiState(userId = currentUserId, isLoading = false))
+    val uiState: StateFlow<CloudSyncUiState> = _uiState.asStateFlow()
 
     fun saveJournalEntry(
         rawTradeKey: String,
@@ -155,55 +48,44 @@ class CloudSyncViewModel(
         notes: String,
         onResult: (Boolean, String) -> Unit = { _, _ -> }
     ) {
-        viewModelScope.launch {
-            _transientState.update { it.copy(isSyncing = true, errorMessage = null) }
-            val result = repository.saveJournalEntry(
-                userId = currentUserId,
-                rawTradeKey = rawTradeKey,
-                symbol = symbol,
-                direction = direction,
-                setupTags = setupTags,
-                disciplineTags = disciplineTags,
-                rating = rating,
-                notes = notes
-            )
-            result.fold(
-                onSuccess = {
-                    _transientState.update {
-                        it.copy(isSyncing = false, lastSyncedEpochMs = System.currentTimeMillis(), errorMessage = null)
-                    }
-                    onResult(true, "Journal note saved & synced to cloud")
-                },
-                onFailure = { err ->
-                    val msg = err.localizedMessage ?: "Failed to save journal entry"
-                    _transientState.update { it.copy(isSyncing = false, errorMessage = msg) }
-                    onResult(false, msg)
-                }
+        val key = sanitizeDocumentKey(rawTradeKey, "trd")
+        val now = System.currentTimeMillis()
+        val entry = TradeJournalEntry(
+            id = key,
+            userId = currentUserId,
+            tradeKey = key,
+            symbol = symbol.trim().uppercase(),
+            direction = direction.trim().uppercase(),
+            setupTags = setupTags,
+            disciplineTags = disciplineTags,
+            rating = rating.toLong().coerceIn(0L, 5L),
+            notes = notes.trim(),
+            createdAtEpochMs = now,
+            updatedAtEpochMs = now
+        )
+        _uiState.update { st ->
+            st.copy(
+                journalByTradeKey = st.journalByTradeKey + (key to entry),
+                lastSyncedEpochMs = now,
+                errorMessage = null
             )
         }
+        onResult(true, "Journal note saved locally.")
     }
 
     fun deleteJournalEntry(
         rawTradeKey: String,
         onResult: (Boolean, String) -> Unit = { _, _ -> }
     ) {
-        viewModelScope.launch {
-            _transientState.update { it.copy(isSyncing = true, errorMessage = null) }
-            val result = repository.deleteJournalEntry(currentUserId, rawTradeKey)
-            result.fold(
-                onSuccess = {
-                    _transientState.update {
-                        it.copy(isSyncing = false, lastSyncedEpochMs = System.currentTimeMillis(), errorMessage = null)
-                    }
-                    onResult(true, "Journal note deleted")
-                },
-                onFailure = { err ->
-                    val msg = err.localizedMessage ?: "Failed to delete journal note"
-                    _transientState.update { it.copy(isSyncing = false, errorMessage = msg) }
-                    onResult(false, msg)
-                }
+        val key = sanitizeDocumentKey(rawTradeKey, "trd")
+        _uiState.update { st ->
+            st.copy(
+                journalByTradeKey = st.journalByTradeKey - key,
+                lastSyncedEpochMs = System.currentTimeMillis(),
+                errorMessage = null
             )
         }
+        onResult(true, "Journal note deleted.")
     }
 
     fun backupClosedTradesIfNeeded(
@@ -211,152 +93,122 @@ class CloudSyncViewModel(
         forceAll: Boolean = false,
         onComplete: ((Boolean, String) -> Unit)? = null
     ) {
-        val pending = closedPositions.filter { pos ->
-            val key = sanitizeFirestoreDocId(pos.brokerOrderId.ifBlank { "pos_${pos.id}" }, "ord")
-            forceAll || key !in backedUpOrderIds
-        }
-        if (pending.isEmpty()) {
-            onComplete?.invoke(true, "All closed trades are already backed up.")
-            return
-        }
-
-        viewModelScope.launch {
-            _transientState.update { it.copy(isSyncing = true, errorMessage = null) }
-            var hadError: String? = null
-            var succeededCount = 0
-            val batch = pending.take(50)
-            batch.forEach { pos ->
-                val key = sanitizeFirestoreDocId(pos.brokerOrderId.ifBlank { "pos_${pos.id}" }, "ord")
-                val res = repository.backupClosedTrade(currentUserId, pos)
-                if (res.isSuccess) {
-                    backedUpOrderIds.add(key)
-                    succeededCount++
-                } else {
-                    hadError = res.exceptionOrNull()?.localizedMessage ?: "Backup failed"
-                }
+        val now = System.currentTimeMillis()
+        val existingIds = _uiState.value.cloudTradeBackups.map { it.id }.toSet()
+        val mapped = closedPositions
+            .filter { pos ->
+                val key = sanitizeDocumentKey(pos.brokerOrderId.ifBlank { "pos_${pos.id}" }, "ord")
+                forceAll || key !in existingIds
             }
-            _transientState.update {
-                it.copy(
-                    isSyncing = false,
-                    lastSyncedEpochMs = if (hadError == null) System.currentTimeMillis() else it.lastSyncedEpochMs,
-                    errorMessage = hadError
+            .take(50)
+            .map { pos ->
+                val key = sanitizeDocumentKey(pos.brokerOrderId.ifBlank { "pos_${pos.id}" }, "ord")
+                TradeHistoryBackup(
+                    id = key,
+                    userId = currentUserId,
+                    brokerOrderId = pos.brokerOrderId,
+                    symbol = pos.symbol,
+                    direction = pos.direction,
+                    lotSize = pos.lotSize,
+                    entryPrice = pos.entryPrice,
+                    exitPrice = pos.exitPrice ?: pos.currentPrice,
+                    realizedPnlUsd = pos.realizedPnlUsd ?: pos.floatingPnlUsd,
+                    strategyName = pos.strategyName,
+                    openedAtEpochMs = pos.openedAtEpochMs,
+                    closedAtEpochMs = pos.closedAtEpochMs ?: now,
+                    createdAtEpochMs = now,
+                    updatedAtEpochMs = now
                 )
             }
-            if (hadError == null) {
-                onComplete?.invoke(true, "Backed up $succeededCount trade(s) to cloud.")
-            } else {
-                onComplete?.invoke(false, "Sync partial/failed ($succeededCount/${batch.size}): $hadError")
+        if (mapped.isNotEmpty()) {
+            _uiState.update { st ->
+                val merged = (st.cloudTradeBackups.associateBy { it.id } + mapped.associateBy { it.id })
+                    .values
+                    .sortedByDescending { it.closedAtEpochMs }
+                st.copy(cloudTradeBackups = merged, lastSyncedEpochMs = now, errorMessage = null)
             }
         }
+        onComplete?.invoke(true, "Closed trades indexed locally.")
     }
 
     fun syncWatchlistFavorites(
         favoriteSymbols: List<String>,
         onComplete: ((Boolean, String) -> Unit)? = null
     ) {
-        viewModelScope.launch {
-            _transientState.update { it.copy(isSyncing = true, errorMessage = null) }
-            val res = repository.syncWatchlistFavorites(currentUserId, favoriteSymbols)
-            res.fold(
-                onSuccess = {
-                    _transientState.update {
-                        it.copy(isSyncing = false, lastSyncedEpochMs = System.currentTimeMillis(), errorMessage = null)
-                    }
-                    onComplete?.invoke(true, "Watchlist synced.")
-                },
-                onFailure = { err ->
-                    val msg = err.localizedMessage ?: "Failed to sync watchlist"
-                    _transientState.update { it.copy(isSyncing = false, errorMessage = msg) }
-                    onComplete?.invoke(false, msg)
-                }
+        _uiState.update {
+            it.copy(
+                cloudFavoriteSymbols = favoriteSymbols.map { sym -> sym.trim().uppercase() }.distinct().sorted(),
+                lastSyncedEpochMs = System.currentTimeMillis(),
+                errorMessage = null
             )
         }
+        onComplete?.invoke(true, "Watchlist saved locally.")
     }
 
-    /**
-     * Runs a full manual backup of closed trades and watchlist favorites, reporting
-     * completion strictly after all Firestore writes finish.
-     */
     fun syncAllNow(
         closedPositions: List<BrokerPositionEntity>,
         favoriteSymbols: List<String>,
         onResult: (Boolean, String) -> Unit
     ) {
-        viewModelScope.launch {
-            _transientState.update { it.copy(isSyncing = true, errorMessage = null) }
-            val batch = closedPositions.take(50)
-            var tradesSucceeded = 0
-            var failedCount = 0
-            var firstError: String? = null
-
-            batch.forEach { pos ->
-                val key = sanitizeFirestoreDocId(pos.brokerOrderId.ifBlank { "pos_${pos.id}" }, "ord")
-                val res = repository.backupClosedTrade(currentUserId, pos)
-                if (res.isSuccess) {
-                    backedUpOrderIds.add(key)
-                    tradesSucceeded++
-                } else {
-                    failedCount++
-                    if (firstError == null) {
-                        firstError = res.exceptionOrNull()?.localizedMessage ?: "Trade backup failed"
-                    }
-                }
-            }
-
-            val favRes = repository.syncWatchlistFavorites(currentUserId, favoriteSymbols)
-            if (favRes.isFailure) {
-                failedCount++
-                if (firstError == null) {
-                    firstError = favRes.exceptionOrNull()?.localizedMessage ?: "Watchlist sync failed"
-                }
-            }
-
-            _transientState.update {
-                it.copy(
-                    isSyncing = false,
-                    lastSyncedEpochMs = if (failedCount == 0) System.currentTimeMillis() else it.lastSyncedEpochMs,
-                    errorMessage = firstError
-                )
-            }
-
-            if (failedCount == 0) {
-                onResult(true, "Cloud sync complete ($tradesSucceeded trade(s) & watchlist backed up).")
-            } else {
-                onResult(false, "Cloud sync finished with $failedCount error(s): ${firstError ?: "unknown error"}")
-            }
-        }
+        backupClosedTradesIfNeeded(closedPositions, forceAll = true)
+        syncWatchlistFavorites(favoriteSymbols)
+        onResult(true, "Local snapshot updated (${closedPositions.size} trade(s) & ${favoriteSymbols.size} favorite(s)).")
     }
 
-    fun syncBot(bot: com.sidecandle.app.db.CustomStrategyEntity) {
+    fun syncBot(bot: CustomStrategyEntity) {
         if (bot.id <= 0L) return
-        viewModelScope.launch {
-            _transientState.update { it.copy(isSyncing = true, errorMessage = null) }
-            val res = repository.syncBot(currentUserId, bot)
-            res.fold(
-                onSuccess = {
-                    _transientState.update {
-                        it.copy(isSyncing = false, lastSyncedEpochMs = System.currentTimeMillis(), errorMessage = null)
-                    }
-                },
-                onFailure = { err ->
-                    _transientState.update {
-                        it.copy(isSyncing = false, errorMessage = err.localizedMessage ?: "Failed to sync bot")
-                    }
-                }
-            )
+        val now = System.currentTimeMillis()
+        val key = "bot_${bot.id}"
+        val record = TradingBotCloud(
+            id = key,
+            userId = currentUserId,
+            botId = key,
+            name = bot.name,
+            description = bot.description,
+            language = bot.language,
+            instrumentsCsv = bot.instrumentsCsv,
+            timeframe = bot.timeframe,
+            code = bot.code,
+            executionMode = bot.executionMode,
+            lotSize = bot.lotSize,
+            stopLossPoints = bot.stopLossPoints,
+            takeProfitPoints = bot.takeProfitPoints,
+            requireStopLoss = bot.requireStopLoss,
+            maxOpenTrades = bot.maxOpenTrades.toLong(),
+            maxDailyLossUsd = bot.maxDailyLossUsd,
+            createdAtEpochMs = now,
+            updatedAtEpochMs = now
+        )
+        _uiState.update { st ->
+            val updated = (st.cloudBots.filterNot { it.id == key } + record)
+                .sortedByDescending { it.updatedAtEpochMs ?: 0L }
+            st.copy(cloudBots = updated, lastSyncedEpochMs = now)
         }
     }
 
     fun deleteCloudBot(localStrategyId: Long) {
-        if (localStrategyId <= 0L) return
-        viewModelScope.launch {
-            repository.deleteCloudBot(currentUserId, localStrategyId)
+        val key = "bot_$localStrategyId"
+        _uiState.update { st ->
+            st.copy(cloudBots = st.cloudBots.filterNot { it.id == key })
         }
     }
 
-    fun syncBotVersionSnapshot(version: com.sidecandle.app.db.BotVersionEntity) {
-        viewModelScope.launch {
-            repository.saveBotVersionSnapshot(currentUserId, version)
+    fun syncBotVersionSnapshot(version: BotVersionEntity) {
+        val now = System.currentTimeMillis()
+        val record = BotVersionSnapshot(
+            id = "ver_${version.id}",
+            userId = currentUserId,
+            versionId = "ver_${version.id}",
+            botId = "bot_${version.strategyId}",
+            versionNumber = version.versionNumber.toLong(),
+            botName = version.botName,
+            language = version.language,
+            code = version.code,
+            changeNote = version.changeNote,
+            createdAtEpochMs = now
+        )
+        _uiState.update { st ->
+            st.copy(cloudBotVersions = (listOf(record) + st.cloudBotVersions.filterNot { it.id == record.id }).take(100))
         }
     }
 
@@ -374,34 +226,33 @@ class CloudSyncViewModel(
         summaryNote: String
     ) {
         if (localStrategyId <= 0L) return
-        viewModelScope.launch {
-            repository.recordBotRunSummary(
-                userId = currentUserId,
-                localStrategyId = localStrategyId,
-                botName = botName,
-                mode = mode,
-                symbol = symbol,
-                timeframe = timeframe,
-                status = status,
-                totalTrades = totalTrades,
-                netPnlUsd = netPnlUsd,
-                winRatePercent = winRatePercent,
-                maxDrawdownPercent = maxDrawdownPercent,
-                summaryNote = summaryNote
-            )
+        val now = System.currentTimeMillis()
+        val record = BotRunSummary(
+            id = "run_${localStrategyId}_$now",
+            userId = currentUserId,
+            runId = "run_${localStrategyId}_$now",
+            botId = "bot_$localStrategyId",
+            botName = botName,
+            mode = mode,
+            symbol = symbol,
+            timeframe = timeframe,
+            status = status,
+            totalTrades = totalTrades.toLong(),
+            netPnlUsd = netPnlUsd,
+            winRatePercent = winRatePercent,
+            maxDrawdownPercent = maxDrawdownPercent,
+            summaryNote = summaryNote,
+            createdAtEpochMs = now,
+            updatedAtEpochMs = now
+        )
+        _uiState.update { st ->
+            st.copy(cloudBotRuns = (listOf(record) + st.cloudBotRuns).take(100))
         }
     }
 
     fun clearError() {
-        _transientState.update { it.copy(errorMessage = null) }
-        _streamErrors.value = emptyMap()
+        _uiState.update { it.copy(errorMessage = null) }
     }
-
-    private data class TransientSyncState(
-        val isSyncing: Boolean = false,
-        val lastSyncedEpochMs: Long? = null,
-        val errorMessage: String? = null
-    )
 
     internal companion object {
         const val TAG = "CloudSyncVM"
@@ -414,13 +265,9 @@ class CloudSyncViewModel(
         ) {
             source
                 .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val rootError = firestoreError ?: error
-                    val msg = "$streamName sync unavailable: ${rootError.message ?: "check connection"}"
-                    onError(streamName, msg, rootError)
+                    if (error is CancellationException) throw error
+                    val msg = "$streamName sync unavailable: ${error.message ?: "check connection"}"
+                    onError(streamName, msg, error)
                 }
                 .collect { value ->
                     onValue(streamName, value)

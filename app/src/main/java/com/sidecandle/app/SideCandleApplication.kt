@@ -3,8 +3,10 @@ package com.sidecandle.app
 import android.app.Application
 import android.content.Context
 import com.sidecandle.app.alerts.AlertRuntimeCoordinator
+import com.sidecandle.app.auth.AuthApiClient
+import com.sidecandle.app.auth.AuthSessionManager
+import com.sidecandle.app.auth.AuthTokenStore
 import com.sidecandle.app.autobotrun.AutoBotRunController
-import com.sidecandle.app.bridge.BotSignalBridge
 import com.sidecandle.app.bridge.BotSignalIdGenerator
 import com.sidecandle.app.bridge.ExnessDemoBridgePrefs
 import com.sidecandle.app.bridge.LiveSignalDispatcher
@@ -36,10 +38,6 @@ import com.sidecandle.app.analytics.TradeSnapshotRecorder
 import com.sidecandle.app.reliability.BrokerHeartbeatMonitor
 import com.sidecandle.app.reliability.WebhookAlertDispatcher
 import com.sidecandle.app.risk.RiskManager
-import com.example.R
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -151,21 +149,24 @@ class SideCandleContainer(application: Application) {
     @Volatile
     private var cachedBridgePrefs: ExnessDemoBridgePrefs = ExnessDemoBridgePrefs()
 
-    val firestoreSignalBridge: BotSignalBridge by lazy {
-        BotSignalBridge(FirebaseFirestore.getInstance(application.getString(R.string.firestore_database_id)))
-    }
+    val authTokenStore: AuthTokenStore = AuthTokenStore(application.applicationContext)
+    val authApiClient: AuthApiClient = AuthApiClient()
+    val authSessionManager: AuthSessionManager = AuthSessionManager(
+        tokenStore = authTokenStore,
+        apiClient = authApiClient
+    )
 
     val exnessSettingsStore: ExnessSettingsStore = ExnessSettingsStore(application.applicationContext)
     val exnessApiCoordinator: ExnessApiCoordinator = ExnessApiCoordinator(
         appContext = application.applicationContext,
-        settingsStore = exnessSettingsStore
+        settingsStore = exnessSettingsStore,
+        authSessionManager = authSessionManager
     )
 
     val liveSignalDispatcher: LiveSignalDispatcher by lazy {
         LiveSignalDispatcher(
             prefsProvider = { cachedBridgePrefs },
-            firestoreBridgeProvider = { runCatching { firestoreSignalBridge }.getOrNull() },
-            userIdProvider = { runCatching { Firebase.auth.currentUser?.uid }.getOrNull() }
+            userIdProvider = { authSessionManager.currentUserOrNull()?.userId }
         )
     }
 

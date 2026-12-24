@@ -67,7 +67,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider
@@ -89,15 +88,9 @@ import com.example.ui.theme.DarkPrimary
 import com.example.ui.theme.DarkTertiary
 import com.example.ui.theme.GoldAmber
 import com.example.ui.theme.TextSecondary
-import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseUser
-import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
-import com.sidecandle.app.cloud.CloudSyncRepository
+import com.sidecandle.app.auth.AuthSessionState
+import com.sidecandle.app.auth.FastApiAuthScreen
 import com.sidecandle.app.cloud.CloudSyncViewModel
-import com.sidecandle.app.cloud.SideCandleAuthScreen
-import com.sidecandle.app.cloud.authStateFlow
-import com.sidecandle.app.cloud.signOutGoogleAccount
 import com.sidecandle.app.feasibility.accessibility.DeviceDiagnostics
 import com.sidecandle.app.SideCandleApplication
 import com.sidecandle.app.ui.alerts.AlertSettingsScreen
@@ -152,20 +145,39 @@ import java.util.Locale
 fun SideCandleApp(
     viewModel: SideCandleViewModel = viewModel()
 ) {
-    val currentUser by Firebase.auth.authStateFlow()
-        .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
+    val context = LocalContext.current
+    val appContainer = remember(context) {
+        (context.applicationContext as SideCandleApplication).container
+    }
+    val sessionState by appContainer.authSessionManager.sessionState.collectAsStateWithLifecycle()
     var showSplash by rememberSaveable { mutableStateOf(true) }
 
+    LaunchedEffect(sessionState) {
+        appContainer.exnessApiCoordinator.refreshAuthState()
+        if (sessionState is AuthSessionState.Authenticated && !(sessionState as AuthSessionState.Authenticated).isLocalOfflineMode) {
+            appContainer.exnessApiCoordinator.autoConnectIfConfigured()
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
-        val user = currentUser
-        if (user == null) {
-            SideCandleAuthScreen(onAuthSuccess = {})
-        } else {
-            key(user.uid) {
-                SideCandleAuthenticatedApp(
-                    currentUser = user,
-                    viewModel = viewModel
+        when (val auth = sessionState) {
+            is AuthSessionState.Loading -> {
+                Box(modifier = Modifier.fillMaxSize())
+            }
+            is AuthSessionState.SignedOut -> {
+                FastApiAuthScreen(
+                    sessionManager = appContainer.authSessionManager,
+                    signedOutState = auth
                 )
+            }
+            is AuthSessionState.Authenticated -> {
+                key(auth.uid) {
+                    SideCandleAuthenticatedApp(
+                        currentUser = auth,
+                        onSignOut = { appContainer.authSessionManager.logout() },
+                        viewModel = viewModel
+                    )
+                }
             }
         }
         if (showSplash) {
@@ -177,7 +189,8 @@ fun SideCandleApp(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SideCandleAuthenticatedApp(
-    currentUser: FirebaseUser,
+    currentUser: AuthSessionState.Authenticated,
+    onSignOut: suspend () -> Unit,
     viewModel: SideCandleViewModel
 ) {
     val context = LocalContext.current
@@ -186,24 +199,18 @@ private fun SideCandleAuthenticatedApp(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
 
     val cloudViewModel: CloudSyncViewModel = viewModel(
         key = currentUser.uid,
         factory = viewModelFactory {
             initializer {
-                val app = checkNotNull(this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY])
-                val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
-                CloudSyncViewModel(
-                    repository = CloudSyncRepository(db),
-                    currentUserId = currentUser.uid
-                )
+                CloudSyncViewModel(currentUserId = currentUser.uid)
             }
         }
     )
     val cloudState by cloudViewModel.uiState.collectAsStateWithLifecycle()
 
-    // Automatically back up closed paper trades to user-scoped Firestore collection
+    // Automatically index closed paper trades in local state controller
     LaunchedEffect(state.closedBrokerPositions) {
         if (state.closedBrokerPositions.isNotEmpty()) {
             cloudViewModel.backupClosedTradesIfNeeded(state.closedBrokerPositions)
@@ -1035,10 +1042,9 @@ private fun SideCandleAuthenticatedApp(
                                         }
                                     },
                                     onSignOut = {
-                                        signOutGoogleAccount(
-                                            credentialManager = credentialManager,
-                                            scope = scope
-                                        )
+                                        scope.launch {
+                                            onSignOut()
+                                        }
                                     },
                                     onToggleBiometricAppLock = { enabled ->
                                         viewModel.updateSecurityPreferences(

@@ -8,6 +8,65 @@ from pydantic import BaseModel, Field
 class AuthenticatedUser(BaseModel):
     uid: str
     email: str = ""
+    full_name: str = ""
+
+
+class RegisterRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=255)
+    password: str = Field(..., min_length=8, max_length=128)
+    full_name: str = Field(default="", max_length=120)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=255)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class RefreshTokenRequest(BaseModel):
+    refresh_token: str = Field(..., min_length=20, max_length=2048)
+
+
+class LogoutRequest(BaseModel):
+    refresh_token: str | None = Field(default=None, max_length=2048)
+    logout_all_devices: bool = False
+
+
+class UserProfileResponse(BaseModel):
+    id: str
+    email: str
+    full_name: str = ""
+
+
+class AuthTokenResponse(BaseModel):
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"
+    expires_in_seconds: int
+    refresh_expires_in_seconds: int
+    user: UserProfileResponse
+
+
+class RootResponse(BaseModel):
+    status: str = "ok"
+    service: str = "Side Candle FastAPI"
+    version: str = "2.0.0"
+    health_url: str = "/health"
+
+
+class HealthResponse(BaseModel):
+    status: str
+    service: str = "Side Candle FastAPI"
+    database: str
+    database_ok: bool
+    auth_mode: str = "jwt"
+    exness_configured: bool
+    account_id_masked: str = ""
+    version: str = "2.0.0"
+
+
+class MessageResponse(BaseModel):
+    ok: bool = True
+    message: str
 
 
 class AccountInfoDto(BaseModel):

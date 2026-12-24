@@ -1,9 +1,9 @@
 package com.sidecandle.app.exnessapi
 
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
+import com.sidecandle.app.auth.AuthApiClient
+import com.sidecandle.app.auth.AuthSessionManager
+import com.sidecandle.app.auth.BackendHealth
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -16,18 +16,23 @@ import java.net.InetAddress
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 /**
  * Strict HTTPS OkHttp client for Side Candle's Python FastAPI Exness Gateway.
- * Authenticates every call with the signed-in user's Firebase ID Token.
+ * Authenticates every call with the signed-in user's native FastAPI JWT access token
+ * and automatically rotates/retries once if the access token expires.
  * Zero Exness credentials or signing code ever exist inside this client.
  */
 class ExnessBackendClient(
     private val httpClient: OkHttpClient = defaultOkHttpClient(),
-    private val idTokenProvider: suspend () -> String = { fetchFirebaseIdToken() }
+    private val authSessionManager: AuthSessionManager? = null,
+    private val idTokenProvider: (suspend () -> String)? = null,
+    private val forceRefreshProvider: (suspend (String?) -> String)? = null
 ) {
+    private val healthClient = AuthApiClient(httpClient)
+
+    suspend fun checkHealth(baseUrl: String): Result<BackendHealth> =
+        healthClient.checkHealth(baseUrl)
 
     suspend fun connectAccount(baseUrl: String): Result<ExnessConnectionResult> =
         withContext(Dispatchers.IO) {
@@ -202,8 +207,23 @@ class ExnessBackendClient(
         pathAndQuery: String,
         jsonBody: JSONObject?
     ): Result<String> = runCatching {
-        val token = idTokenProvider()
-        executeAuthenticatedSync(baseUrl, method, pathAndQuery, jsonBody, token)
+        val getToken: suspend () -> String = idTokenProvider
+            ?: authSessionManager?.let { mgr -> { mgr.getValidAccessToken() } }
+            ?: { throw ExnessBackendException(401, "AUTH_REQUIRED", "Sign in to your Side Candle account first.") }
+        val refreshToken: (suspend (String?) -> String)? = forceRefreshProvider
+            ?: authSessionManager?.let { mgr -> { prev -> mgr.forceRefreshToken(prev) } }
+
+        val firstToken = getToken()
+        try {
+            executeAuthenticatedSync(baseUrl, method, pathAndQuery, jsonBody, firstToken)
+        } catch (err: ExnessBackendException) {
+            if (err.httpStatus == 401 && refreshToken != null) {
+                val freshToken = refreshToken(firstToken)
+                executeAuthenticatedSync(baseUrl, method, pathAndQuery, jsonBody, freshToken)
+            } else {
+                throw err
+            }
+        }
     }
 
     private fun parseConnectionResult(j: JSONObject): ExnessConnectionResult {
@@ -373,29 +393,10 @@ class ExnessBackendClient(
             }.getOrDefault(false)
         }
 
-        private suspend fun fetchFirebaseIdToken(): String {
-            val user = Firebase.auth.currentUser
-                ?: throw IllegalStateException("Sign in with Google first to authenticate with the backend.")
-            return suspendCancellableCoroutine { cont ->
-                user.getIdToken(false)
-                    .addOnSuccessListener { res ->
-                        val token = res.token
-                        if (token.isNullOrBlank()) {
-                            cont.resumeWithException(IllegalStateException("Firebase ID Token was empty."))
-                        } else {
-                            cont.resume(token)
-                        }
-                    }
-                    .addOnFailureListener { err ->
-                        cont.resumeWithException(err)
-                    }
-            }
-        }
-
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(35, TimeUnit.SECONDS)
-            .writeTimeout(20, TimeUnit.SECONDS)
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(25, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
     }

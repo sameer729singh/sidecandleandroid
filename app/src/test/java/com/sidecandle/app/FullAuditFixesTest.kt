@@ -29,7 +29,7 @@ import org.junit.Test
  * - Unified RiskSettings -> AutoTradingConfig synchronization
  * - LiveBotRepository numeric validation
  * - Non-MT5 intrabar breakeven & trailing stop protection
- * - Independent Firestore stream error isolation preserving healthy streams
+ * - Independent stream error isolation preserving healthy streams
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class FullAuditFixesTest {

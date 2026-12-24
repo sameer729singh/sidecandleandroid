@@ -2,8 +2,8 @@ package com.sidecandle.app.exnessapi
 
 import android.content.Context
 import com.example.BuildConfig
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
+import com.sidecandle.app.auth.AuthSessionManager
+import com.sidecandle.app.auth.BackendHealth
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,7 +26,8 @@ import java.util.UUID
 class ExnessApiCoordinator(
     private val appContext: Context,
     private val settingsStore: ExnessSettingsStore,
-    private val backendClient: ExnessBackendClient = ExnessBackendClient()
+    private val authSessionManager: AuthSessionManager? = null,
+    private val backendClient: ExnessBackendClient = ExnessBackendClient(authSessionManager = authSessionManager)
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val executionMutex = Mutex()
@@ -40,33 +41,36 @@ class ExnessApiCoordinator(
         val (rawLoadedSettings, secretClearedOnLoad) = settingsStore.loadSettingsWithSanitization()
         var loadedSettings = rawLoadedSettings
         if (loadedSettings.backendBaseUrl.isBlank()) {
+            val authUrl = authSessionManager?.currentBackendUrl().orEmpty().trim()
             val envUrl = BuildConfig.EXNESS_BACKEND_URL.trim()
-            if (envUrl.isNotBlank() &&
-                !envUrl.contains("YOUR_CLOUD_RUN_BACKEND", ignoreCase = true) &&
-                !ExnessSecretScrubber.looksLikeExnessCredential(envUrl)
+            val candidate = authUrl.ifBlank { envUrl }
+            if (candidate.isNotBlank() &&
+                !candidate.contains("YOUR_CLOUD_RUN_BACKEND", ignoreCase = true) &&
+                !ExnessSecretScrubber.looksLikeExnessCredential(candidate)
             ) {
-                loadedSettings = loadedSettings.copy(backendBaseUrl = envUrl)
+                loadedSettings = loadedSettings.copy(backendBaseUrl = candidate)
                 settingsStore.saveSettings(loadedSettings)
             }
         }
         processedSignalIds.addAll(settingsStore.loadProcessedSignalIds())
         val (dailyTrades, dailyLoss) = settingsStore.loadDailyCounters()
         val history = settingsStore.loadHistory()
-        val user = runCatching { Firebase.auth.currentUser }.getOrNull()
+        val isSignedIn = authSessionManager?.isFastApiAuthenticated() == true
+        val userEmail = if (isSignedIn) authSessionManager.currentUserOrNull()?.email.orEmpty() else ""
 
         _uiState.value = ExnessApiUiState(
             settings = loadedSettings,
-            signedInEmail = user?.email.orEmpty(),
-            isFirebaseSignedIn = user != null,
+            signedInEmail = userEmail,
+            isBackendSignedIn = isSignedIn,
             dailyTrades = dailyTrades,
             dailyLossUsd = dailyLoss,
             history = history,
             statusBanner = when {
                 secretClearedOnLoad ->
-                    "A pasted Exness API key was removed from this phone for your safety. Rotate it in Exness Key Management, deploy the FastAPI backend to Cloud Run, and paste its https://... URL here."
-                user == null -> "Sign in with Google first so requests to your FastAPI backend are authenticated."
+                    "A pasted Exness API key was removed from this phone for your safety. Rotate it in Exness Key Management, deploy the FastAPI backend, and paste its https://... URL here."
+                !isSignedIn -> "Sign in with your Side Candle FastAPI account so Exness requests are authenticated via JWT."
                 loadedSettings.backendBaseUrl.isBlank() ->
-                    "Deploy the FastAPI backend to Cloud Run, then paste its https://... URL here and tap Connect."
+                    "Deploy the FastAPI backend, then paste its https://... URL here and tap Connect."
                 else -> "Ready to verify connection with Exness via ${loadedSettings.backendBaseUrl}."
             },
             statusIsError = secretClearedOnLoad
@@ -74,13 +78,52 @@ class ExnessApiCoordinator(
     }
 
     fun refreshAuthState() {
-        val user = runCatching { Firebase.auth.currentUser }.getOrNull()
-        _uiState.update {
-            it.copy(
-                signedInEmail = user?.email.orEmpty(),
-                isFirebaseSignedIn = user != null
+        val isSignedIn = authSessionManager?.isFastApiAuthenticated() == true
+        val userEmail = if (isSignedIn) authSessionManager.currentUserOrNull()?.email.orEmpty() else ""
+        val authUrl = authSessionManager?.currentBackendUrl().orEmpty().trim()
+        _uiState.update { curr ->
+            val updatedSettings = if (curr.settings.backendBaseUrl.isBlank() && authUrl.isNotBlank()) {
+                val s = curr.settings.copy(backendBaseUrl = authUrl)
+                settingsStore.saveSettings(s)
+                s
+            } else {
+                curr.settings
+            }
+            curr.copy(
+                settings = updatedSettings,
+                signedInEmail = userEmail,
+                isBackendSignedIn = isSignedIn,
+                isConnected = if (!isSignedIn) false else curr.isConnected,
+                exnessAuthenticated = if (!isSignedIn) false else curr.exnessAuthenticated
             )
         }
+    }
+
+    suspend fun checkBackendHealth(urlOverride: String? = null): Result<BackendHealth> {
+        val baseUrl = (urlOverride ?: _uiState.value.settings.backendBaseUrl).trim()
+        val res = backendClient.checkHealth(baseUrl)
+        res.onSuccess { health ->
+            _uiState.update {
+                it.copy(
+                    isBackendHealthy = health.isHealthy,
+                    backendHealthMessage = health.message,
+                    latencyMs = health.latencyMs,
+                    statusBanner = health.message,
+                    statusIsError = !health.isHealthy
+                )
+            }
+        }.onFailure { err ->
+            val msg = ExnessSecretScrubber.scrub(err.message ?: "Health check failed.")
+            _uiState.update {
+                it.copy(
+                    isBackendHealthy = false,
+                    backendHealthMessage = msg,
+                    statusBanner = msg,
+                    statusIsError = true
+                )
+            }
+        }
+        return res
     }
 
     fun updateSettings(updated: ExnessApiSettings) {
@@ -116,7 +159,7 @@ class ExnessApiCoordinator(
     fun autoConnectIfConfigured() {
         refreshAuthState()
         val st = _uiState.value
-        if (!st.isFirebaseSignedIn || st.settings.backendBaseUrl.isBlank()) return
+        if (!st.isBackendSignedIn || st.settings.backendBaseUrl.isBlank()) return
         if (st.isConnected || st.isConnecting) return
         scope.launch { connectAccount() }
     }
@@ -224,6 +267,7 @@ class ExnessApiCoordinator(
     }
 
     suspend fun runDiagnostics(urlOverride: String? = null): Result<ExnessDiagnostics> {
+        refreshAuthState()
         val baseUrl = (urlOverride ?: _uiState.value.settings.backendBaseUrl).trim()
         val validationError = runCatching { ExnessBackendClient.validateBackendHttpsUrl(baseUrl) }
             .exceptionOrNull()
@@ -232,7 +276,73 @@ class ExnessApiCoordinator(
             setErrorBanner(msg)
             return Result.failure(validationError)
         }
-        _uiState.update { it.copy(isRunningDiagnostics = true) }
+        _uiState.update {
+            it.copy(
+                isRunningDiagnostics = true,
+                statusBanner = "Checking backend /health…",
+                statusIsError = false
+            )
+        }
+
+        // Stage 1: Always run public, unauthenticated GET /health first.
+        val healthRes = backendClient.checkHealth(baseUrl)
+        val health = healthRes.getOrElse { err ->
+            val msg = ExnessSecretScrubber.scrub(err.message ?: "Backend /health check failed.")
+            _uiState.update {
+                it.copy(
+                    isRunningDiagnostics = false,
+                    isBackendHealthy = false,
+                    backendHealthMessage = msg,
+                    isConnected = false,
+                    exnessAuthenticated = false,
+                    statusBanner = msg,
+                    statusIsError = true
+                )
+            }
+            appendHistory("HEALTH", "--", "INFO", 0.0, "ERROR", reason = msg)
+            return Result.failure(err)
+        }
+
+        if (!health.isHealthy) {
+            val degradedMsg = health.message.ifBlank { "Backend degraded · DB: ${health.databaseStatus.ifBlank { "disconnected" }}" }
+            _uiState.update {
+                it.copy(
+                    isRunningDiagnostics = false,
+                    isBackendHealthy = false,
+                    backendHealthMessage = degradedMsg,
+                    latencyMs = health.latencyMs,
+                    isConnected = false,
+                    exnessAuthenticated = false,
+                    statusBanner = degradedMsg,
+                    statusIsError = true
+                )
+            }
+            appendHistory("HEALTH", "--", "INFO", 0.0, "ERROR", reason = degradedMsg)
+            return Result.failure(IllegalStateException(degradedMsg))
+        }
+
+        _uiState.update {
+            it.copy(
+                isBackendHealthy = true,
+                backendHealthMessage = health.message,
+                latencyMs = health.latencyMs
+            )
+        }
+        appendHistory("HEALTH", "--", "INFO", 0.0, "CONFIRMED", reason = health.message)
+
+        // Stage 2: Only run authenticated Exness diagnostics when a FastAPI JWT session is active.
+        if (!_uiState.value.isBackendSignedIn) {
+            val infoMsg = "${health.message} · Sign in with your Side Candle account to run Exness diagnostics."
+            _uiState.update {
+                it.copy(
+                    isRunningDiagnostics = false,
+                    statusBanner = infoMsg,
+                    statusIsError = false
+                )
+            }
+            return Result.failure(IllegalStateException(infoMsg))
+        }
+
         val res = backendClient.runDiagnostics(baseUrl)
         res.onSuccess { diag ->
             _uiState.update {

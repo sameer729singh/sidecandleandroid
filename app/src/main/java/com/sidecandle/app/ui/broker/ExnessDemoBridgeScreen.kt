@@ -86,19 +86,20 @@ import java.util.Date
 import java.util.Locale
 
 private val CLOUD_RUN_DEPLOY_SNIPPET = buildString {
+    appendLine("printf '%s' \"$(openssl rand -hex 32)\" | gcloud secrets create JWT_SECRET_KEY --data-file=-")
     appendLine("printf '%s' \"YOUR_ROTATED_EXNESS_API_KEY\" | gcloud secrets create EXNESS_API_KEY --data-file=-")
     appendLine("printf '%s' \"YOUR_ROTATED_128_HEX_SECRET\" | gcloud secrets create EXNESS_SECRET_HEX --data-file=-")
     appendLine("cd backend && gcloud run deploy sidecandle-exness-api \\")
     appendLine("  --source . --region asia-east1 --allow-unauthenticated \\")
     appendLine("  --set-env-vars=\"EXNESS_ACCOUNT_ID=YOUR_ACCOUNT_ID,EXNESS_PRIMARY_GATEWAY=api.exness.com,EXNESS_FALLBACK_GATEWAY=api.exness-api.com,ALLOWED_USER_EMAILS=YOUR_EMAIL\" \\")
-    append("  --set-secrets=\"EXNESS_API_KEY=EXNESS_API_KEY:latest,EXNESS_SECRET_HEX=EXNESS_SECRET_HEX:latest\"")
+    append("  --set-secrets=\"JWT_SECRET_KEY=JWT_SECRET_KEY:latest,EXNESS_API_KEY=EXNESS_API_KEY:latest,EXNESS_SECRET_HEX=EXNESS_SECRET_HEX:latest\"")
 }
 
 private val BACKEND_HISTORY_FILTERS = listOf("ALL", "CONFIRMED", "PENDING", "REJECTED", "ERROR", "DEALS")
 
 /**
  * Side Candle Exness API screen communicating strictly with the FastAPI HTTPS backend
- * using Firebase ID Tokens. Zero Exness API keys or signing secrets exist in Android.
+ * using native FastAPI JWT access tokens. Zero Exness API keys or signing secrets exist in Android.
  */
 @Composable
 fun ExnessDemoBridgeScreen(
@@ -295,7 +296,7 @@ fun ExnessDemoBridgeScreen(
             )
         }
 
-        // 3. Backend HTTPS Connection & Firebase Auth Card (NO Exness key inputs anywhere in APK)
+        // 3. Backend HTTPS Connection & FastAPI JWT Auth Card (NO Exness key inputs anywhere in APK)
         FintechCard(modifier = Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -312,14 +313,14 @@ fun ExnessDemoBridgeScreen(
                     )
                 }
 
-                val authColor = if (state.isFirebaseSignedIn) palette.emerald else palette.coral
-                val authBg = if (state.isFirebaseSignedIn) palette.emeraldSoft else palette.coralSoft
+                val authColor = if (state.isBackendSignedIn) palette.emerald else palette.coral
+                val authBg = if (state.isBackendSignedIn) palette.emeraldSoft else palette.coralSoft
                 Surface(shape = RoundedCornerShape(10.dp), color = authBg, modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = if (state.isFirebaseSignedIn) {
-                            "Firebase Auth ready · ${state.signedInEmail.ifBlank { "Google Sign-In active" }}"
+                        text = if (state.isBackendSignedIn) {
+                            "FastAPI JWT ready · ${state.signedInEmail.ifBlank { "Account signed in" }}"
                         } else {
-                            "Not signed in — sign in with Google in Account/Settings before connecting."
+                            "Local / Paper mode — Check runs public /health; sign in to run Exness diagnostics."
                         },
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = authColor,
@@ -327,16 +328,32 @@ fun ExnessDemoBridgeScreen(
                     )
                 }
 
+                if (state.isBackendHealthy != null && state.backendHealthMessage.isNotBlank()) {
+                    val hHealthy = state.isBackendHealthy == true
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (hHealthy) palette.emeraldSoft else palette.coralSoft,
+                        modifier = Modifier.fillMaxWidth().testTag("exness_health_status_badge")
+                    ) {
+                        Text(
+                            text = state.backendHealthMessage,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (hHealthy) palette.emerald else palette.coral,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
                 OutlinedTextField(
                     value = backendUrlInput,
                     onValueChange = { backendUrlInput = it },
                     label = { Text("FastAPI Backend HTTPS URL") },
-                    placeholder = { Text("https://sidecandle-exness-api-xxx.a.run.app") },
+                    placeholder = { Text("https://your-service.onrender.com") },
                     isError = backendUrlError != null,
                     supportingText = {
                         Text(
                             text = backendUrlError
-                                ?: "Paste your deployed Cloud Run URL (not your Exness API key).",
+                                ?: "Paste your deployed HTTPS backend URL (not your Exness API key).",
                             color = if (backendUrlError != null) palette.coral else palette.textMuted
                         )
                     },

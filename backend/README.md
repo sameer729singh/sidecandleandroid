@@ -1,28 +1,41 @@
 # Side Candle Exness FastAPI Backend
 
-Production-ready HTTPS gateway that keeps all Exness Trader API v1.0.2 credentials and Ed25519 request signing **strictly on the server** — zero broker keys ever live in the Android APK or Git repository.
+Production-ready HTTPS gateway using **native JWT authentication (Argon2id password hashing + rotating refresh tokens)** and **SQLite / PostgreSQL** user storage. All Exness Trader API v1.0.2 credentials and Ed25519 request signing remain **strictly on the server** — zero broker keys ever live in the Android APK or Git repository.
 
-## Deploy to Google Cloud Run (with Secret Manager)
+## Required Environment Variables (Render / Cloud Run)
 
-1. Rotate any previously shared Exness API key in **Exness Personal Area → Key Management**.
-2. Store secrets in Google Cloud Secret Manager:
-   ```bash
-   printf '%s' "YOUR_ROTATED_EXNESS_API_KEY" | gcloud secrets create EXNESS_API_KEY --data-file=-
-   printf '%s' "YOUR_ROTATED_128_HEX_SECRET" | gcloud secrets create EXNESS_SECRET_HEX --data-file=-
-   ```
-3. Deploy from `/backend`:
-   ```bash
-   gcloud run deploy sidecandle-exness-api \
-     --source . \
-     --region asia-east1 \
-     --allow-unauthenticated \
-     --set-env-vars="EXNESS_ACCOUNT_ID=21000216242,EXNESS_PRIMARY_GATEWAY=api.exness.com,EXNESS_FALLBACK_GATEWAY=api.exness-api.com,ALLOWED_USER_EMAILS=you@example.com" \
-     --set-secrets="EXNESS_API_KEY=EXNESS_API_KEY:latest,EXNESS_SECRET_HEX=EXNESS_SECRET_HEX:latest"
-   ```
-   *(All `/api/v1/exness/*` endpoints enforce Firebase ID Token verification even when Cloud Run allows unauthenticated ingress for mobile HTTPS access.)*
-4. Copy the generated `https://...a.run.app` URL into Side Candle → **Exness API** → **Backend URL**, sign in with Google, and tap **Connect Account**.
+- `EXNESS_API_KEY` — Your rotated Exness API key
+- `EXNESS_SECRET_HEX` — Your rotated 128-character hex Ed25519 secret key
+- `EXNESS_ACCOUNT_ID` — Your numeric Exness account ID (e.g., `21000216242`)
+- `JWT_SECRET_KEY` — Strong random 48+ character secret (`python3 -c "import secrets; print(secrets.token_urlsafe(48))"`)
+- `DATABASE_URL` — PostgreSQL URL on Render (defaults to `sqlite:///./sidecandle.db` for local dev)
+- `ALLOWED_USER_EMAILS` — *(Recommended)* Comma-separated email allowlist (e.g., `you@example.com`)
+- `EXNESS_PRIMARY_GATEWAY` = `api.exness.com`
+- `EXNESS_FALLBACK_GATEWAY` = `api.exness-api.com`
 
-> **IP Whitelist Note:** If you enable IP Whitelist on your Exness API key, attach a static Cloud NAT outbound IP to your Cloud Run service and add that IP in Exness Key Management.
+## Deploy on Render (Free Tier)
+
+1. Connect your GitHub repository to a **New Web Service**.
+2. Set **Root Directory** to `backend`.
+3. Choose **Docker** runtime (uses `backend/Dockerfile` automatically).
+4. Add the environment variables above.
+5. Verify `GET https://<your-service>.onrender.com/health` returns `{"status":"ok","database_ok":true,"auth_mode":"jwt",...}`.
+
+## Auth & Exness Endpoints
+
+- `GET /health` — Server, DB, and Exness config status (no auth)
+- `POST /api/v1/auth/register` — Register with Argon2id password hash, returns access + refresh JWT
+- `POST /api/v1/auth/login` — Login, returns access + refresh JWT
+- `POST /api/v1/auth/refresh` — Rotates refresh token (old token revoked)
+- `POST /api/v1/auth/logout` — Revokes refresh token server-side
+- `GET /api/v1/auth/me` — Current user profile (JWT Bearer)
+- `POST /api/v1/exness/connect` — Verify Exness Host Discovery + Auth (JWT Bearer)
+- `GET /api/v1/exness/status` — Current connection status (JWT Bearer)
+- `GET /api/v1/exness/balance` — Account balance, positions & orders (JWT Bearer)
+- `POST /api/v1/exness/orders/buy` & `/sell` — Execute order with `HTTP 202` polling (JWT Bearer)
+- `POST /api/v1/exness/positions/{id}/close` — Close position (JWT Bearer)
+- `GET /api/v1/exness/deals` — Recent deals history (JWT Bearer)
+- `GET /api/v1/exness/diagnostics` — Multi-step connection diagnostics (JWT Bearer)
 
 ## Run Automated Tests Locally
 

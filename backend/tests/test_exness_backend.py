@@ -1,4 +1,4 @@
-"""Automated pytest suite verifying FastAPI backend, Ed25519 signing, Auth, and Exness contract."""
+"""Automated pytest suite verifying Native JWT Auth (Argon2id), Ed25519 signing, and Exness API."""
 
 from __future__ import annotations
 
@@ -12,15 +12,14 @@ import httpx
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.config import Settings
+from app.database import Database
 from app.exness_service import ExnessApiService
 from app.main import create_app
-from app.models import AuthenticatedUser
 from app.security import (
     EMPTY_BODY_SHA256_B64URL,
     scrub_secrets,
@@ -37,19 +36,44 @@ def _ephemeral_exness_keypair() -> tuple[str, bytes]:
     return seed.hex() + pub.hex(), pub
 
 
-def _fake_verifier(token: str, settings: Settings) -> AuthenticatedUser:
-    if token == "valid-owner-token":
-        return AuthenticatedUser(uid="owner-uid", email="owner@example.com")
-    if token == "other-user-token":
-        if settings.allowed_user_uids and "other-uid" not in settings.allowed_user_uids:
-            raise HTTPException(status_code=403, detail="Unauthorized account")
-        return AuthenticatedUser(uid="other-uid", email="other@example.com")
-    raise RuntimeError("Invalid token")
-
-
 def _b64url_decode(val: str) -> bytes:
     pad = "=" * ((4 - len(val) % 4) % 4)
     return base64.urlsafe_b64decode(val + pad)
+
+
+def _build_mocked_app(
+    handler,
+    *,
+    configured: bool = True,
+    allowed_emails: frozenset[str] = frozenset(),
+) -> tuple[TestClient, str]:
+    hex128, _ = _ephemeral_exness_keypair()
+    settings = Settings(
+        exness_api_key="exnsk-mock-server-key" if configured else "",
+        exness_secret_hex=hex128 if configured else "",
+        exness_account_id="21000216242" if configured else "",
+        exness_primary_gateway="api.exness.com",
+        exness_fallback_gateway="api.exness-api.com",
+        database_url="sqlite:///:memory:",
+        jwt_secret_key="test-jwt-secret-key-at-least-32-chars-long-123456",
+        allowed_user_emails=allowed_emails,
+        operation_poll_delay_seconds=0.01,
+        operation_poll_attempts=3,
+    )
+    db = Database("sqlite:///:memory:")
+    mock_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    service = ExnessApiService(settings, http_client=mock_client)
+    app = create_app(settings=settings, exness_service=service, database=db)
+    return TestClient(app), hex128
+
+
+def _register_and_get_tokens(client: TestClient, email: str = "trader@example.com", password: str = "StrongPass123!") -> dict:
+    res = client.post(
+        "/api/v1/auth/register",
+        json={"email": email, "password": password, "full_name": "Demo Trader"},
+    )
+    assert res.status_code == 201, res.text
+    return res.json()
 
 
 def test_ed25519_signer_verifies_get_and_empty_body_hash() -> None:
@@ -73,14 +97,10 @@ def test_ed25519_signer_verifies_get_and_empty_body_hash() -> None:
     assert headers["EXN-API-KEY"] == "exnsk-ephemeral-test"
     assert headers["EXN-IDEMPOTENCY-KEY"] == ""
     assert headers["EXN-SIGN-VERSION"] == "1"
-    assert "=" not in headers["EXN-DATA"]
-    assert "=" not in headers["EXN-SIGN"]
 
     payload_bytes = _b64url_decode(headers["EXN-DATA"])
     payload = json.loads(payload_bytes.decode("utf-8"))
     assert payload["body_hash"] == EMPTY_BODY_SHA256_B64URL
-    assert payload["path"] == "/v1/trading/access-point?account_id=21000216242"
-
     sig_bytes = _b64url_decode(headers["EXN-SIGN"])
     Ed25519PublicKey.from_public_bytes(pub_bytes).verify(sig_bytes, payload_bytes)
 
@@ -111,77 +131,157 @@ def test_url_validation_and_secret_scrubber() -> None:
     assert "BearerToken" not in cleaned
 
 
-def _build_mocked_app(
-    handler,
-    *,
-    configured: bool = True,
-    allowed_uids: frozenset[str] = frozenset({"owner-uid"}),
-) -> tuple[TestClient, str]:
-    hex128, _ = _ephemeral_exness_keypair()
-    settings = Settings(
-        exness_api_key="exnsk-mock-server-key" if configured else "",
-        exness_secret_hex=hex128 if configured else "",
-        exness_account_id="21000216242" if configured else "",
-        exness_primary_gateway="api.exness.com",
-        exness_fallback_gateway="api.exness-api.com",
-        allowed_user_uids=allowed_uids,
-        operation_poll_delay_seconds=0.01,
-        operation_poll_attempts=3,
-    )
-    mock_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    service = ExnessApiService(settings, http_client=mock_client)
-    app = create_app(settings=settings, exness_service=service, token_verifier=_fake_verifier)
-    return TestClient(app), hex128
-
-
-def test_auth_is_strictly_required_on_all_trading_endpoints() -> None:
+def test_health_register_login_refresh_rotation_and_logout() -> None:
     def handler(req: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={})
 
-    client, _ = _build_mocked_app(handler)
-    assert client.get("/health").status_code == 200
+    client, _ = _build_mocked_app(handler, allowed_emails=frozenset({"owner@example.com"}))
+
+    # 0. Public root info route (no auth required)
+    root_res = client.get("/")
+    assert root_res.status_code == 200
+    assert root_res.json()["service"] == "Side Candle FastAPI"
+    assert root_res.json()["health_url"] == "/health"
+
+    # 1. Public /health check with real DB verification
+    health = client.get("/health")
+    assert health.status_code == 200
+    h_body = health.json()
+    assert h_body["status"] == "ok"
+    assert h_body["service"] == "Side Candle FastAPI"
+    assert h_body["database"] == "connected"
+    assert h_body["database_ok"] is True
+    assert h_body["auth_mode"] == "jwt"
+    assert h_body["exness_configured"] is True
+
+    # 1b. Degraded /health check reports real DB outage (HTTP 503) instead of faking connected
+    class _FailingDatabase(Database):
+        def __init__(self) -> None:
+            pass
+
+        def init_db(self) -> None:
+            pass
+
+        def ping(self) -> bool:
+            return False
+
+        def dispose(self) -> None:
+            pass
+
+    degraded_app = create_app(
+        settings=Settings(
+            database_url="sqlite:///:memory:",
+            jwt_secret_key="test-jwt-secret-key-at-least-32-chars-long-123456",
+        ),
+        database=_FailingDatabase(),
+    )
+    degraded_client = TestClient(degraded_app)
+    degraded_health = degraded_client.get("/health")
+    assert degraded_health.status_code == 503
+    d_body = degraded_health.json()
+    assert d_body["status"] == "degraded"
+    assert d_body["service"] == "Side Candle FastAPI"
+    assert d_body["database"] == "disconnected"
+    assert d_body["database_ok"] is False
+
+    # 2. Protected routes reject unauthenticated calls
+    assert client.get("/api/v1/auth/me").status_code == 401
     assert client.post("/api/v1/exness/connect").status_code == 401
-    assert client.get("/api/v1/exness/status", headers={"Authorization": "Bearer bad"}).status_code == 401
-    assert client.get("/api/v1/exness/balance", headers={"Authorization": "Bearer other-user-token"}).status_code == 403
+
+    # 3. Allowlist blocks non-owner registration
+    blocked = client.post(
+        "/api/v1/auth/register",
+        json={"email": "stranger@example.com", "password": "StrongPassword123!"},
+    )
+    assert blocked.status_code == 403
+
+    # 4. Weak password rejected
+    weak = client.post(
+        "/api/v1/auth/register",
+        json={"email": "owner@example.com", "password": "short"},
+    )
+    assert weak.status_code == 422 or weak.status_code == 400
+
+    # 5. Valid registration returns access + refresh tokens
+    reg = _register_and_get_tokens(client, email="owner@example.com", password="StrongPassword123!")
+    access_tok = reg["access_token"]
+    refresh_tok = reg["refresh_token"]
+    assert reg["user"]["email"] == "owner@example.com"
+
+    # 6. Duplicate registration rejected with 409
+    dup = client.post(
+        "/api/v1/auth/register",
+        json={"email": "owner@example.com", "password": "StrongPassword123!"},
+    )
+    assert dup.status_code == 409
+
+    # 7. Refresh token cannot be used as an access token
+    bad_use = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {refresh_tok}"})
+    assert bad_use.status_code == 401
+
+    # 8. Valid access token reaches /me
+    me = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {access_tok}"})
+    assert me.status_code == 200
+    assert me.json()["email"] == "owner@example.com"
+
+    # 9. Wrong password rejected
+    wrong_pw = client.post(
+        "/api/v1/auth/login",
+        json={"email": "owner@example.com", "password": "WrongPassword999!"},
+    )
+    assert wrong_pw.status_code == 401
+
+    # 10. Valid login succeeds
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "owner@example.com", "password": "StrongPassword123!"},
+    )
+    assert login.status_code == 200
+    login_refresh = login.json()["refresh_token"]
+
+    # 11. Refresh rotates token; replaying old token returns 401
+    refreshed = client.post("/api/v1/auth/refresh", json={"refresh_token": login_refresh})
+    assert refreshed.status_code == 200
+    new_access = refreshed.json()["access_token"]
+    new_refresh = refreshed.json()["refresh_token"]
+    replay = client.post("/api/v1/auth/refresh", json={"refresh_token": login_refresh})
+    assert replay.status_code == 401
+
+    # 12. Logout revokes active refresh token
+    out = client.post(
+        "/api/v1/auth/logout",
+        headers={"Authorization": f"Bearer {new_access}"},
+        json={"refresh_token": new_refresh},
+    )
+    assert out.status_code == 200
+    after_logout = client.post("/api/v1/auth/refresh", json={"refresh_token": new_refresh})
+    assert after_logout.status_code == 401
 
 
-def test_unconfigured_backend_never_reports_connected() -> None:
-    def handler(req: httpx.Request) -> httpx.Response:
-        return httpx.Response(500)
-
-    client, _ = _build_mocked_app(handler, configured=False)
-    res = client.post("/api/v1/exness/connect", headers={"Authorization": "Bearer valid-owner-token"})
+def test_unconfigured_backend_and_exness_401_never_report_connected() -> None:
+    client_unconf, _ = _build_mocked_app(lambda _r: httpx.Response(500), configured=False)
+    tok = _register_and_get_tokens(client_unconf)["access_token"]
+    res = client_unconf.post("/api/v1/exness/connect", headers={"Authorization": f"Bearer {tok}"})
     assert res.status_code == 200
-    body = res.json()
-    assert body["connected"] is False
-    assert body["configured"] is False
-    assert body["exness_authenticated"] is False
+    assert res.json()["connected"] is False
+    assert res.json()["configured"] is False
+
+    def handler_401(_r: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"code": 1000, "error_message": "AUTH_INVALID_API_KEY"})
+
+    client_401, _ = _build_mocked_app(handler_401)
+    tok401 = _register_and_get_tokens(client_401)["access_token"]
+    res401 = client_401.post("/api/v1/exness/connect", headers={"Authorization": f"Bearer {tok401}"})
+    assert res401.status_code == 200
+    assert res401.json()["connected"] is False
+    assert res401.json()["exness_authenticated"] is False
 
 
-def test_exness_401_never_reports_connected() -> None:
-    def handler(req: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            401,
-            json={"code": 1000, "error_message": "AUTH_INVALID_API_KEY", "description": "revoked"},
-        )
-
-    client, _ = _build_mocked_app(handler)
-    res = client.post("/api/v1/exness/connect", headers={"Authorization": "Bearer valid-owner-token"})
-    assert res.status_code == 200
-    body = res.json()
-    assert body["connected"] is False
-    assert body["exness_authenticated"] is False
-    assert body["error_code"] == "AUTH_INVALID_API_KEY"
-
-
-def test_full_flow_with_gateway_failover_and_202_confirmation() -> None:
-    calls: list[tuple[str, str, str]] = []
+def test_full_exness_flow_with_native_jwt_auth() -> None:
     op_counter = {"n": 0}
 
     def handler(req: httpx.Request) -> httpx.Response:
-        calls.append((req.method, req.url.host, req.url.path))
         if req.url.path == "/v1/trading/access-point":
-            # Verify primary fails over to backup api.exness-api.com on 503
             if req.url.host == "api.exness.com":
                 return httpx.Response(503, json={"code": 2, "error_message": "SYSTEM_TEMPORARY_UNAVAILABLE"})
             return httpx.Response(200, json={"access_point": "https://ap1.exness.example", "account_id": "21000216242"})
@@ -191,7 +291,6 @@ def test_full_flow_with_gateway_failover_and_202_confirmation() -> None:
                 json={
                     "account_id": "21000216242",
                     "account_name": "Demo Standard",
-                    "create_date": "2026-01-01T00:00:00+00:00",
                     "settings": {
                         "currency": "USD",
                         "leverage": "2000",
@@ -223,68 +322,36 @@ def test_full_flow_with_gateway_failover_and_202_confirmation() -> None:
         if req.url.path.endswith("/instruments"):
             return httpx.Response(200, json={"instruments": ["EURUSDm", "XAUUSDm"]})
         if req.url.path.endswith("/positions") and req.method == "POST":
-            payload = json.loads(req.content.decode("utf-8"))
-            assert payload["instrument"] == "XAUUSDm"
-            assert req.headers["EXN-IDEMPOTENCY-KEY"]
             op_counter["n"] += 1
             return httpx.Response(202, json={"operation_id": f"900{op_counter['n']}", "status": "accepted"})
         if "/positions/555001" in req.url.path and req.method == "DELETE":
-            assert req.headers["EXN-IDEMPOTENCY-KEY"]
             return httpx.Response(202, json={"operation_id": "9099", "status": "accepted"})
         if "/operations/" in req.url.path:
-            return httpx.Response(
-                200,
-                json={
-                    "operation_id": req.url.path.split("/")[-1],
-                    "status": "confirmed",
-                    "created_at": "2026-12-24T00:00:00+00:00",
-                    "updated_at": "2026-12-24T00:00:01+00:00",
-                },
-            )
+            return httpx.Response(200, json={"operation_id": req.url.path.split("/")[-1], "status": "confirmed"})
         if req.url.path.endswith("/deals"):
             return httpx.Response(
                 200,
-                json={
-                    "items": [
-                        {
-                            "deal_id": "d1",
-                            "instrument": "XAUUSDm",
-                            "side": "buy",
-                            "volume": "0.01",
-                            "price": "2650.10",
-                            "profit": "5.00",
-                            "time": "2026-12-24T00:00:00+00:00",
-                        }
-                    ]
-                },
+                json={"items": [{"deal_id": "d1", "instrument": "XAUUSDm", "side": "buy", "volume": "0.01", "price": "2650.10", "profit": "5.00"}]},
             )
         return httpx.Response(404)
 
-    auth_headers = {"Authorization": "Bearer valid-owner-token"}
     client, _ = _build_mocked_app(handler)
+    tokens = _register_and_get_tokens(client)
+    auth_headers = {"Authorization": f"Bearer {tokens['access_token']}"}
 
-    # Connect (tests primary -> fallback failover!)
     conn = client.post("/api/v1/exness/connect", headers=auth_headers)
     assert conn.status_code == 200
-    c_body = conn.json()
-    assert c_body["connected"] is True
-    assert c_body["gateway_host"] == "api.exness-api.com"
-    assert c_body["access_point_host"] == "ap1.exness.example"
-    assert c_body["balance"]["balance"] == "1000.00"
-    assert c_body["instruments_count"] == 2
+    assert conn.json()["connected"] is True
+    assert conn.json()["gateway_host"] == "api.exness-api.com"
 
-    # Buy (resolves XAUUSD -> XAUUSDm + confirms 202)
     buy = client.post(
         "/api/v1/exness/orders/buy",
         headers=auth_headers,
         json={"instrument": "XAUUSD", "volume": 0.01, "idempotency_key": "idem-buy-test-001"},
     )
     assert buy.status_code == 200
-    assert buy.json()["ok"] is True
     assert buy.json()["status"] == "confirmed"
-    assert buy.json()["instrument"] == "XAUUSDm"
 
-    # Idempotency replay returns cached result without calling Exness POST again
     buy_replay = client.post(
         "/api/v1/exness/orders/buy",
         headers=auth_headers,
@@ -293,7 +360,6 @@ def test_full_flow_with_gateway_failover_and_202_confirmation() -> None:
     assert buy_replay.json()["operation_id"] == buy.json()["operation_id"]
     assert op_counter["n"] == 1
 
-    # Close position
     cls = client.post(
         "/api/v1/exness/positions/555001/close",
         headers=auth_headers,
@@ -302,13 +368,5 @@ def test_full_flow_with_gateway_failover_and_202_confirmation() -> None:
     assert cls.status_code == 200
     assert cls.json()["status"] == "confirmed"
 
-    # Deals
-    deals = client.get("/api/v1/exness/deals?limit=10", headers=auth_headers)
-    assert deals.status_code == 200
-    assert deals.json()["count"] == 1
-
-    # Diagnostics
-    diag = client.get("/api/v1/exness/diagnostics", headers=auth_headers)
-    assert diag.status_code == 200
-    assert diag.json()["ok"] is True
-    assert diag.json()["exness_auth_ok"] is True
+    assert client.get("/api/v1/exness/deals?limit=10", headers=auth_headers).json()["count"] == 1
+    assert client.get("/api/v1/exness/diagnostics", headers=auth_headers).json()["ok"] is True

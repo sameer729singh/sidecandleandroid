@@ -1,6 +1,6 @@
 package com.sidecandle.app.analytics
 
-import com.sidecandle.app.cloud.sanitizeFirestoreDocId
+import com.sidecandle.app.cloud.sanitizeDocumentKey
 import com.sidecandle.app.data.SideCandleRepository
 import com.sidecandle.app.db.BrokerPositionEntity
 import com.sidecandle.app.db.TradeSnapshotEntity
@@ -69,7 +69,7 @@ class TradeSnapshotRecorder(
         closedPositions: List<BrokerPositionEntity>
     ) {
         for (pos in openPositions) {
-            val key = sanitizeFirestoreDocId(pos.brokerOrderId.ifBlank { "pos_${pos.id}" }, "trd")
+            val key = sanitizeDocumentKey(pos.brokerOrderId.ifBlank { "pos_${pos.id}" }, "trd")
             if (key in recordedOpenKeys) continue
             val existing = repository.getTradeSnapshot(key)
             if (existing != null) {
@@ -99,7 +99,7 @@ class TradeSnapshotRecorder(
         }
 
         for (pos in closedPositions.take(60)) {
-            val key = sanitizeFirestoreDocId(pos.brokerOrderId.ifBlank { "pos_${pos.id}" }, "trd")
+            val key = sanitizeDocumentKey(pos.brokerOrderId.ifBlank { "pos_${pos.id}" }, "trd")
             if (key in recordedCloseKeys) continue
             val existing = repository.getTradeSnapshot(key)
             if (existing != null && existing.exitCandlesJson.length > 4 && existing.exitPrice != null) {
