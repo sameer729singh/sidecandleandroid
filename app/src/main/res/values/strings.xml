@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Side Candle</string>
+    <string name="app_subtitle">Live Chart • DEMO Safe</string>
+
+    <!-- Notification Channels -->
+    <string name="channel_monitoring_name">Chart Monitoring Service</string>
+    <string name="channel_monitoring_desc">Ongoing status for in-app live market data and strategy monitoring with instant STOP action.</string>
+    <string name="channel_trading_alerts_name">Full-Screen Trading Alerts</string>
+    <string name="channel_trading_alerts_desc">Instant high-priority BUY, SELL, warning, and market signal alerts with lock-screen support.</string>
+    <string name="channel_trading_alerts_info_name">Trading Alert Updates</string>
+    <string name="channel_trading_alerts_info_desc">Standard trading signal and market status notifications.</string>
+
+    <!-- Bottom Navigation (V3.0 5-tab floating dock) -->
+    <string name="nav_home">Home</string>
+    <string name="nav_chart">Chart</string>
+    <string name="nav_manual">Trade</string>
+    <string name="nav_auto">Bots</string>
+    <string name="nav_history">Insights</string>
+    <string name="nav_strategies">Strategies</string>
+    <string name="nav_positions">Open</string>
+    <string name="nav_alerts">Alerts</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Primary Trading Actions -->
+    <string name="btn_start_chart_monitoring">START CHART MONITORING</string>
+    <string name="btn_pause_monitoring">Pause</string>
+    <string name="btn_resume_monitoring">Resume</string>
+    <string name="btn_stop_monitoring">Stop</string>
+    <string name="btn_start_auto_trading">Start Automatic Trading</string>
+    <string name="btn_stop_all_trading">EMERGENCY STOP</string>
+    <string name="btn_open_broker_account">Account</string>
+    <string name="btn_grant_notifications">Allow Notifications</string>
+    <string name="btn_battery_guide">Battery &amp; OEM Guide</string>
+
+    <!-- Common Actions -->
+    <string name="action_open_app_info">App Info</string>
+    <string name="action_open_broker_account">Broker Account</string>
+    <string name="action_export_csv">Export CSV</string>
+    <string name="action_refresh_status">Refresh</string>
+    <string name="action_add_strategy">New Strategy</string>
+    <string name="action_save">Save</string>
+    <string name="action_cancel">Cancel</string>
+</resources>

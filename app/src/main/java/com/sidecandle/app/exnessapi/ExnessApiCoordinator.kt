@@ -1,0 +1,502 @@
+package com.sidecandle.app.exnessapi
+
+import android.content.Context
+import com.example.BuildConfig
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.Locale
+import java.util.UUID
+
+/**
+ * Coordinates Side Candle <-> Python FastAPI Exness Gateway (zero broker keys on Android).
+ * Only reports `isConnected = true` after the backend confirms real Exness authentication.
+ */
+class ExnessApiCoordinator(
+    private val appContext: Context,
+    private val settingsStore: ExnessSettingsStore,
+    private val backendClient: ExnessBackendClient = ExnessBackendClient()
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val executionMutex = Mutex()
+    private val processedSignalIds = LinkedHashSet<String>()
+    private var periodicSyncJob: Job? = null
+
+    private val _uiState = MutableStateFlow(ExnessApiUiState())
+    val uiState: StateFlow<ExnessApiUiState> = _uiState.asStateFlow()
+
+    init {
+        val (rawLoadedSettings, secretClearedOnLoad) = settingsStore.loadSettingsWithSanitization()
+        var loadedSettings = rawLoadedSettings
+        if (loadedSettings.backendBaseUrl.isBlank()) {
+            val envUrl = BuildConfig.EXNESS_BACKEND_URL.trim()
+            if (envUrl.isNotBlank() &&
+                !envUrl.contains("YOUR_CLOUD_RUN_BACKEND", ignoreCase = true) &&
+                !ExnessSecretScrubber.looksLikeExnessCredential(envUrl)
+            ) {
+                loadedSettings = loadedSettings.copy(backendBaseUrl = envUrl)
+                settingsStore.saveSettings(loadedSettings)
+            }
+        }
+        processedSignalIds.addAll(settingsStore.loadProcessedSignalIds())
+        val (dailyTrades, dailyLoss) = settingsStore.loadDailyCounters()
+        val history = settingsStore.loadHistory()
+        val user = runCatching { Firebase.auth.currentUser }.getOrNull()
+
+        _uiState.value = ExnessApiUiState(
+            settings = loadedSettings,
+            signedInEmail = user?.email.orEmpty(),
+            isFirebaseSignedIn = user != null,
+            dailyTrades = dailyTrades,
+            dailyLossUsd = dailyLoss,
+            history = history,
+            statusBanner = when {
+                secretClearedOnLoad ->
+                    "A pasted Exness API key was removed from this phone for your safety. Rotate it in Exness Key Management, deploy the FastAPI backend to Cloud Run, and paste its https://... URL here."
+                user == null -> "Sign in with Google first so requests to your FastAPI backend are authenticated."
+                loadedSettings.backendBaseUrl.isBlank() ->
+                    "Deploy the FastAPI backend to Cloud Run, then paste its https://... URL here and tap Connect."
+                else -> "Ready to verify connection with Exness via ${loadedSettings.backendBaseUrl}."
+            },
+            statusIsError = secretClearedOnLoad
+        )
+    }
+
+    fun refreshAuthState() {
+        val user = runCatching { Firebase.auth.currentUser }.getOrNull()
+        _uiState.update {
+            it.copy(
+                signedInEmail = user?.email.orEmpty(),
+                isFirebaseSignedIn = user != null
+            )
+        }
+    }
+
+    fun updateSettings(updated: ExnessApiSettings) {
+        val current = _uiState.value.settings
+        val candidateUrl = updated.backendBaseUrl.trim().trimEnd('/')
+        val looksLikeSecret = ExnessSecretScrubber.looksLikeExnessCredential(candidateUrl)
+        val safeUrl = if (looksLikeSecret) "" else candidateUrl
+        val urlChanged = current.backendBaseUrl.trim() != safeUrl
+        val normalized = updated.copy(
+            backendBaseUrl = safeUrl,
+            defaultLotSize = updated.defaultLotSize.coerceIn(0.01, 100.0),
+            stopLossPoints = updated.stopLossPoints.coerceAtLeast(0.0),
+            takeProfitPoints = updated.takeProfitPoints.coerceAtLeast(0.0),
+            maxTradesPerDay = updated.maxTradesPerDay.coerceIn(1, 500),
+            maxLossPerDayUsd = updated.maxLossPerDayUsd.coerceAtLeast(0.0)
+        )
+        settingsStore.saveSettings(normalized)
+        _uiState.update {
+            it.copy(
+                settings = normalized,
+                isConnected = if (urlChanged || looksLikeSecret) false else it.isConnected,
+                exnessAuthenticated = if (urlChanged || looksLikeSecret) false else it.exnessAuthenticated,
+                statusBanner = if (looksLikeSecret) {
+                    "That looks like an Exness API key or secret, not a server URL. It was NOT saved on this phone—store keys strictly on your Cloud Run backend."
+                } else {
+                    it.statusBanner
+                },
+                statusIsError = if (looksLikeSecret) true else it.statusIsError
+            )
+        }
+    }
+
+    fun autoConnectIfConfigured() {
+        refreshAuthState()
+        val st = _uiState.value
+        if (!st.isFirebaseSignedIn || st.settings.backendBaseUrl.isBlank()) return
+        if (st.isConnected || st.isConnecting) return
+        scope.launch { connectAccount() }
+    }
+
+    /** Calls POST /api/v1/exness/connect; sets connected=true ONLY if Exness confirms auth. */
+    suspend fun connectAccount(urlOverride: String? = null): Result<ExnessConnectionResult> {
+        refreshAuthState()
+        val baseUrl = (urlOverride ?: _uiState.value.settings.backendBaseUrl).trim()
+        val validationError = runCatching { ExnessBackendClient.validateBackendHttpsUrl(baseUrl) }
+            .exceptionOrNull()
+        if (validationError != null) {
+            val msg = validationError.message ?: "Enter your deployed FastAPI HTTPS URL first."
+            setErrorBanner(msg)
+            return Result.failure(validationError)
+        }
+        _uiState.update {
+            it.copy(
+                isConnecting = true,
+                statusBanner = "Verifying connection with FastAPI & Exness…",
+                statusIsError = false
+            )
+        }
+
+        val res = backendClient.connectAccount(baseUrl)
+        res.onSuccess { conn ->
+            val verified = conn.connected && conn.exnessAuthenticated
+            _uiState.update {
+                it.copy(
+                    isConnecting = false,
+                    isConnected = verified,
+                    exnessAuthenticated = conn.exnessAuthenticated,
+                    accountId = conn.accountId,
+                    gatewayHost = conn.gatewayHost,
+                    accessPointHost = conn.accessPointHost,
+                    accountInfo = conn.accountInfo,
+                    accountState = conn.accountState,
+                    openPositions = conn.openPositions,
+                    activeOrders = conn.activeOrders,
+                    availableInstruments = conn.availableInstruments.ifEmpty { it.availableInstruments },
+                    latencyMs = conn.latencyMs,
+                    lastSyncMs = conn.lastVerifiedAtMs.takeIf { ts -> ts > 0L } ?: System.currentTimeMillis(),
+                    statusBanner = conn.message.ifBlank {
+                        if (verified) "Verified connected to Exness #${conn.accountId}." else "Exness rejected connection."
+                    },
+                    statusIsError = !verified
+                )
+            }
+            appendHistory(
+                strategy = "CONNECT",
+                symbol = if (conn.accountId.isNotBlank()) "#${conn.accountId}" else "--",
+                side = "INFO",
+                lot = 0.0,
+                status = if (verified) "CONFIRMED" else "ERROR",
+                errorCode = conn.errorCode,
+                reason = conn.message
+            )
+        }.onFailure { err ->
+            val msg = ExnessSecretScrubber.scrub(err.message ?: "Connection failed.")
+            _uiState.update {
+                it.copy(
+                    isConnecting = false,
+                    isConnected = false,
+                    exnessAuthenticated = false,
+                    statusBanner = msg,
+                    statusIsError = true
+                )
+            }
+            appendHistory("CONNECT", "--", "INFO", 0.0, "ERROR", errorCode = (err as? ExnessBackendException)?.errorCode.orEmpty(), reason = msg)
+        }
+        return res
+    }
+
+    suspend fun refreshBalance(): Result<Unit> {
+        val baseUrl = _uiState.value.settings.backendBaseUrl.trim()
+        val res = backendClient.getBalance(baseUrl)
+        return res.map { (state, positions, orders) ->
+            _uiState.update {
+                it.copy(
+                    accountState = state,
+                    openPositions = positions,
+                    activeOrders = orders,
+                    isConnected = true,
+                    exnessAuthenticated = true,
+                    lastSyncMs = System.currentTimeMillis()
+                )
+            }
+        }.onFailure { err ->
+            val msg = ExnessSecretScrubber.scrub(err.message ?: "Balance refresh failed.")
+            setErrorBanner(msg)
+        }
+    }
+
+    suspend fun refreshDealsHistory(): Result<List<ExnessDealItem>> {
+        val baseUrl = _uiState.value.settings.backendBaseUrl.trim()
+        _uiState.update { it.copy(isLoadingHistory = true) }
+        val res = backendClient.getDeals(baseUrl, limit = 50)
+        _uiState.update { st ->
+            st.copy(
+                isLoadingHistory = false,
+                dealsHistory = res.getOrDefault(st.dealsHistory)
+            )
+        }
+        res.onFailure { err -> setErrorBanner(ExnessSecretScrubber.scrub(err.message ?: "Failed to load deals.")) }
+        return res
+    }
+
+    suspend fun runDiagnostics(urlOverride: String? = null): Result<ExnessDiagnostics> {
+        val baseUrl = (urlOverride ?: _uiState.value.settings.backendBaseUrl).trim()
+        val validationError = runCatching { ExnessBackendClient.validateBackendHttpsUrl(baseUrl) }
+            .exceptionOrNull()
+        if (validationError != null) {
+            val msg = validationError.message ?: "Enter your deployed FastAPI HTTPS URL first."
+            setErrorBanner(msg)
+            return Result.failure(validationError)
+        }
+        _uiState.update { it.copy(isRunningDiagnostics = true) }
+        val res = backendClient.runDiagnostics(baseUrl)
+        res.onSuccess { diag ->
+            _uiState.update {
+                it.copy(
+                    isRunningDiagnostics = false,
+                    diagnostics = diag,
+                    isConnected = diag.ok,
+                    exnessAuthenticated = diag.exnessAuthOk,
+                    statusBanner = diag.message.ifBlank { if (diag.ok) "Diagnostics passed." else "Diagnostics reported errors." },
+                    statusIsError = !diag.ok
+                )
+            }
+        }.onFailure { err ->
+            val msg = ExnessSecretScrubber.scrub(err.message ?: "Diagnostics failed.")
+            _uiState.update {
+                it.copy(isRunningDiagnostics = false, statusBanner = msg, statusIsError = true)
+            }
+        }
+        return res
+    }
+
+    suspend fun startAutoTrading(): Result<Unit> {
+        if (!_uiState.value.isConnected || !_uiState.value.exnessAuthenticated) {
+            val conn = connectAccount()
+            if (conn.isFailure || conn.getOrNull()?.connected != true) {
+                val msg = conn.getOrNull()?.message ?: conn.exceptionOrNull()?.message ?: "Exness connection not verified."
+                return Result.failure(IllegalStateException(msg))
+            }
+        }
+        val info = _uiState.value.accountInfo
+        if (info != null && !info.canTrade) {
+            val msg = "Account trading disabled (${info.accountStatus}/${info.tradeMode})."
+            setErrorBanner(msg)
+            return Result.failure(IllegalStateException(msg))
+        }
+        _uiState.update {
+            it.copy(
+                autoTradingRunning = true,
+                statusBanner = "Auto-trading ACTIVE via FastAPI · #${it.accountId}",
+                statusIsError = false
+            )
+        }
+        ExnessApiService.startSafely(appContext)
+        startPeriodicSync()
+        appendHistory("ENGINE", "--", "INFO", 0.0, "INFO", reason = "Auto-trading started via FastAPI backend.")
+        return Result.success(Unit)
+    }
+
+    fun stopAutoTrading(reason: String, notifyAlert: Boolean) {
+        val wasRunning = _uiState.value.autoTradingRunning
+        _uiState.update {
+            it.copy(
+                autoTradingRunning = false,
+                statusBanner = ExnessSecretScrubber.scrub(reason),
+                statusIsError = notifyAlert
+            )
+        }
+        periodicSyncJob?.cancel()
+        periodicSyncJob = null
+        ExnessApiService.stopSafely(appContext)
+        if (wasRunning || notifyAlert) {
+            appendHistory("ENGINE", "--", "INFO", 0.0, if (notifyAlert) "ERROR" else "INFO", reason = reason)
+        }
+        if (notifyAlert) {
+            ExnessApiService.postAlertNotification(appContext, "Exness Auto-Trading Paused", reason)
+        }
+    }
+
+    fun enqueueSignal(signal: ExnessApiSignal, bypassAutoRunningCheck: Boolean = false) {
+        scope.launch { processSignalInternal(signal, bypassAutoRunningCheck) }
+    }
+
+    fun closePosition(position: ExnessPosition) {
+        scope.launch {
+            executionMutex.withLock {
+                val baseUrl = _uiState.value.settings.backendBaseUrl.trim()
+                if (baseUrl.isBlank()) {
+                    setErrorBanner("Backend URL not configured.")
+                    return@withLock
+                }
+                _uiState.update { it.copy(isSubmittingOrder = true) }
+                val idempKey = ExnessIdempotencyKey.generate("cls")
+                val res = backendClient.closePosition(baseUrl, position.positionId, idempotencyKey = idempKey)
+                res.onSuccess { out ->
+                    _uiState.update { st ->
+                        st.copy(
+                            isSubmittingOrder = false,
+                            accountState = out.accountState ?: st.accountState,
+                            openPositions = out.openPositions ?: st.openPositions,
+                            activeOrders = out.activeOrders ?: st.activeOrders,
+                            statusBanner = out.message,
+                            statusIsError = !out.ok
+                        )
+                    }
+                    appendHistory(
+                        strategy = "CLOSE",
+                        symbol = position.instrument,
+                        side = "CLOSE",
+                        lot = position.volume.toDoubleOrNull() ?: 0.0,
+                        status = out.status.uppercase(Locale.US),
+                        operationId = out.operationId,
+                        errorCode = out.errorCode,
+                        reason = out.message
+                    )
+                }.onFailure { err ->
+                    val msg = ExnessSecretScrubber.scrub(err.message ?: "Close position failed.")
+                    _uiState.update { it.copy(isSubmittingOrder = false, statusBanner = msg, statusIsError = true) }
+                    appendHistory("CLOSE", position.instrument, "CLOSE", position.volume.toDoubleOrNull() ?: 0.0, "ERROR", reason = msg)
+                }
+            }
+        }
+    }
+
+    fun clearHistory() {
+        settingsStore.clearHistory()
+        _uiState.update { it.copy(history = emptyList()) }
+    }
+
+    private suspend fun processSignalInternal(signal: ExnessApiSignal, bypassAutoRunningCheck: Boolean) {
+        executionMutex.withLock {
+            val state = _uiState.value
+            val settings = state.settings
+            val sideUpper = signal.side.trim().uppercase(Locale.US)
+            if (sideUpper != "BUY" && sideUpper != "SELL") return@withLock
+            if (!bypassAutoRunningCheck && !state.autoTradingRunning) return@withLock
+
+            if (!state.isConnected || !state.exnessAuthenticated) {
+                appendHistory(signal.strategyName, signal.symbol, sideUpper, signal.lotSize, "REJECTED", signalId = signal.signalId, reason = "Not verified connected to Exness.")
+                return@withLock
+            }
+            if (processedSignalIds.contains(signal.signalId)) {
+                appendHistory(signal.strategyName, signal.symbol, sideUpper, signal.lotSize, "REJECTED", signalId = signal.signalId, reason = "Duplicate signal skipped.")
+                return@withLock
+            }
+            val allowed = settings.allowedSymbolsSet()
+            val reqSym = signal.symbol.trim().uppercase(Locale.US)
+            if (allowed.isNotEmpty() && allowed.none { it == reqSym || reqSym.startsWith(it) }) {
+                appendHistory(signal.strategyName, reqSym, sideUpper, signal.lotSize, "REJECTED", signalId = signal.signalId, reason = "Symbol not in allowed list.")
+                return@withLock
+            }
+            if (state.dailyTrades >= settings.maxTradesPerDay) {
+                stopAutoTrading("Max trades/day reached (${state.dailyTrades}/${settings.maxTradesPerDay}).", notifyAlert = true)
+                return@withLock
+            }
+            if (settings.maxLossPerDayUsd > 0.0 && state.dailyLossUsd >= settings.maxLossPerDayUsd) {
+                stopAutoTrading("Max daily loss reached.", notifyAlert = true)
+                return@withLock
+            }
+            if (settings.oneOpenPerSymbol && state.openPositions.any {
+                    normalizeBaseSymbol(it.instrument) == normalizeBaseSymbol(reqSym)
+                }
+            ) {
+                appendHistory(signal.strategyName, reqSym, sideUpper, signal.lotSize, "REJECTED", signalId = signal.signalId, reason = "Open position already exists on $reqSym.")
+                return@withLock
+            }
+
+            processedSignalIds.add(signal.signalId)
+            settingsStore.saveProcessedSignalIds(processedSignalIds)
+            val idempKey = ExnessIdempotencyKey.generate("ord")
+
+            _uiState.update { it.copy(isSubmittingOrder = true) }
+            val res = backendClient.placeOrder(
+                baseUrl = settings.backendBaseUrl,
+                side = sideUpper.lowercase(Locale.US),
+                instrument = reqSym,
+                volume = signal.lotSize,
+                stopLossPrice = signal.stopLossPrice,
+                takeProfitPrice = signal.takeProfitPrice,
+                comment = "SC:${signal.strategyName.take(20)}",
+                idempotencyKey = idempKey
+            )
+            res.onSuccess { out ->
+                val confirmed = out.ok && out.status.equals("confirmed", ignoreCase = true)
+                val newTrades = if (confirmed) _uiState.value.dailyTrades + 1 else _uiState.value.dailyTrades
+                if (confirmed) settingsStore.saveDailyCounters(newTrades, _uiState.value.dailyLossUsd)
+                _uiState.update { st ->
+                    st.copy(
+                        isSubmittingOrder = false,
+                        dailyTrades = newTrades,
+                        accountState = out.accountState ?: st.accountState,
+                        openPositions = out.openPositions ?: st.openPositions,
+                        activeOrders = out.activeOrders ?: st.activeOrders,
+                        statusBanner = out.message,
+                        statusIsError = !out.ok
+                    )
+                }
+                appendHistory(
+                    strategy = signal.strategyName,
+                    symbol = out.instrument.ifBlank { reqSym },
+                    side = sideUpper,
+                    lot = signal.lotSize,
+                    status = out.status.uppercase(Locale.US),
+                    operationId = out.operationId,
+                    errorCode = out.errorCode,
+                    signalId = signal.signalId,
+                    reason = out.message
+                )
+            }.onFailure { err ->
+                val msg = ExnessSecretScrubber.scrub(err.message ?: "Order failed.")
+                _uiState.update { it.copy(isSubmittingOrder = false, statusBanner = msg, statusIsError = true) }
+                appendHistory(
+                    strategy = signal.strategyName,
+                    symbol = reqSym,
+                    side = sideUpper,
+                    lot = signal.lotSize,
+                    status = "ERROR",
+                    errorCode = (err as? ExnessBackendException)?.errorCode.orEmpty(),
+                    signalId = signal.signalId,
+                    reason = msg
+                )
+                ExnessApiService.postAlertNotification(appContext, "Exness Order Error", msg)
+            }
+        }
+    }
+
+    private fun startPeriodicSync() {
+        periodicSyncJob?.cancel()
+        periodicSyncJob = scope.launch {
+            while (_uiState.value.autoTradingRunning) {
+                delay(20_000L)
+                if (_uiState.value.isConnected) {
+                    refreshBalance()
+                }
+            }
+        }
+    }
+
+    private fun setErrorBanner(message: String) {
+        _uiState.update {
+            it.copy(statusBanner = ExnessSecretScrubber.scrub(message), statusIsError = true)
+        }
+    }
+
+    private fun appendHistory(
+        strategy: String,
+        symbol: String,
+        side: String,
+        lot: Double,
+        status: String,
+        operationId: String = "",
+        errorCode: String = "",
+        signalId: String = "",
+        reason: String
+    ) {
+        val entry = ExnessApiHistoryEntry(
+            id = UUID.randomUUID().toString(),
+            timestampEpochMs = System.currentTimeMillis(),
+            signalId = signalId.ifBlank { "sys_${System.currentTimeMillis()}" },
+            operationId = operationId,
+            strategyName = strategy,
+            symbol = symbol,
+            side = side,
+            lotSize = lot,
+            status = status,
+            errorCode = errorCode,
+            reason = ExnessSecretScrubber.scrub(reason)
+        )
+        val updated = (listOf(entry) + _uiState.value.history).take(250)
+        settingsStore.saveHistory(updated)
+        _uiState.update { it.copy(history = updated) }
+    }
+
+    companion object {
+        fun normalizeBaseSymbol(raw: String): String =
+            raw.trim().uppercase(Locale.US).replace(Regex("[MCZ]$"), "")
+    }
+}

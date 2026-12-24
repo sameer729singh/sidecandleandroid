@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Mock Demo Web Terminal (Local Test Fixture)</title>
+</head>
+<body>
+  <div id="account-bar">
+    <span id="demo-badge" data-testid="demo-badge">DEMO</span>
+    <span id="real-badge" data-testid="real-badge" style="display:none;">REAL</span>
+  </div>
+
+  <div id="modal-overlay" data-testid="captcha-modal" style="display:none;">Verification required</div>
+
+  <div id="ticket">
+    <input id="symbol-search" data-testid="symbol-search" value="XAUUSD" />
+    <button id="result-xauusd" data-symbol-option="XAUUSD" onclick="selectSym('XAUUSD')">XAUUSD</button>
+    <button id="result-eurusd" data-symbol-option="EURUSD" onclick="selectSym('EURUSD')">EURUSD</button>
+    <button id="btn-buy" data-testid="buy-btn" onclick="side='BUY'">BUY</button>
+    <button id="btn-sell" data-testid="sell-btn" onclick="side='SELL'">SELL</button>
+    <input id="lot-input" data-testid="lot-input" value="0.01" />
+    <input id="sl-input" data-testid="sl-input" value="" />
+    <input id="tp-input" data-testid="tp-input" value="" />
+    <button id="confirm-btn" data-testid="confirm-btn" onclick="placeOrder()">Confirm</button>
+  </div>
+
+  <div id="toast" data-testid="confirm-toast" style="display:none;"></div>
+
+  <table id="open-positions">
+    <tbody id="positions-body"></tbody>
+  </table>
+
+  <script>
+    let side = 'BUY';
+    let selected = 'XAUUSD';
+    window.__suppressConfirm = false;
+
+    function selectSym(sym) {
+      selected = sym;
+      document.getElementById('symbol-search').value = sym;
+    }
+
+    function setMode(mode) {
+      const demo = document.getElementById('demo-badge');
+      const real = document.getElementById('real-badge');
+      demo.style.display = mode === 'DEMO' ? 'inline-block' : 'none';
+      real.style.display = mode === 'REAL' ? 'inline-block' : 'none';
+    }
+
+    function placeOrder() {
+      if (window.__suppressConfirm) return;
+      const tbody = document.getElementById('positions-body');
+      const tr = document.createElement('tr');
+      tr.className = 'open-pos-row';
+      tr.setAttribute('data-symbol', selected);
+      tr.textContent = selected + ' ' + side + ' ' + document.getElementById('lot-input').value;
+      tbody.appendChild(tr);
+
+      const toast = document.getElementById('toast');
+      toast.textContent = 'Order executed: ' + selected + ' ' + side;
+      toast.style.display = 'block';
+    }
+  </script>
+</body>
+</html>

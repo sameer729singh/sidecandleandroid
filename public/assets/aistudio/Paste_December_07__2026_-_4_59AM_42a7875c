@@ -1,0 +1,556 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Side Candle — Live Trading Chart</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'bullish': '#00D084',
+        'on-bullish': '#002111',
+        'bearish': '#FF5C6C',
+        'on-bearish': '#1C0004',
+        'warning': '#FBA315',
+        'on-warning': '#2A1700',
+        'light-primary': '#006D43',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#00D084',
+        'light-on-primary-container': '#005331',
+        'light-secondary': '#00668A',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#40C2FD',
+        'light-on-secondary-container': '#004D6A',
+        'light-tertiary': '#855300',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#FBA315',
+        'light-on-tertiary-container': '#663F00',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-background': '#F3FCF2',
+        'light-on-background': '#151D18',
+        'light-surface': '#F3FCF2',
+        'light-surface-dim': '#D3DCD3',
+        'light-surface-bright': '#F3FCF2',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#EDF6ED',
+        'light-surface-container': '#E7F0E7',
+        'light-surface-container-high': '#E2EBE1',
+        'light-surface-container-highest': '#DCE5DC',
+        'light-on-surface': '#151D18',
+        'light-surface-variant': '#D6E7D9',
+        'light-on-surface-variant': '#3C4A40',
+        'light-outline': '#6C7B6F',
+        'light-outline-variant': '#BACBBD',
+        'light-inverse-surface': '#2A322C',
+        'light-inverse-on-surface': '#EAF3EA',
+        'light-inverse-primary': '#31E193',
+        'dark-primary': '#43ED9E',
+        'dark-on-primary': '#003920',
+        'dark-primary-container': '#00D084',
+        'dark-on-primary-container': '#005331',
+        'dark-secondary': '#7BD0FF',
+        'dark-on-secondary': '#00354A',
+        'dark-secondary-container': '#00A6E0',
+        'dark-on-secondary-container': '#00374D',
+        'dark-tertiary': '#FFC886',
+        'dark-on-tertiary': '#472A00',
+        'dark-tertiary-container': '#FBA315',
+        'dark-on-tertiary-container': '#663F00',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#0D1510',
+        'dark-on-background': '#DCE5DC',
+        'dark-surface': '#0D1510',
+        'dark-surface-dim': '#0D1510',
+        'dark-surface-bright': '#333B35',
+        'dark-surface-container-lowest': '#08100B',
+        'dark-surface-container-low': '#151D18',
+        'dark-surface-container': '#19211C',
+        'dark-surface-container-high': '#242C26',
+        'dark-surface-container-highest': '#2E3731',
+        'dark-on-surface': '#DCE5DC',
+        'dark-surface-variant': '#3C4A40',
+        'dark-on-surface-variant': '#BACBBD',
+        'dark-outline': '#859588',
+        'dark-outline-variant': '#3C4A40',
+        'dark-inverse-surface': '#DCE5DC',
+        'dark-inverse-on-surface': '#2A322C',
+        'dark-inverse-primary': '#006D43',
+      },
+      borderRadius: {
+        'sm': '8px',
+        'DEFAULT': '12px',
+        'md': '16px',
+        'lg': '20px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'section': '32px',
+        'page-margin': '16px',
+      },
+      fontFamily: {
+        'display': ['"Alata"', 'sans-serif'],
+        'headline': ['"Alata"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'mono': ['"Source Code Pro"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '42px', letterSpacing: '-0.5px', fontWeight: '400' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '400' }],
+        'headline-lg': ['24px', { lineHeight: '30px', letterSpacing: '-0.25px', fontWeight: '400' }],
+        'headline-md': ['20px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '400' }],
+        'title-lg': ['18px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.25px', fontWeight: '600' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.3px', fontWeight: '500' }],
+        'mono-lg': ['24px', { lineHeight: '28px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'mono-md': ['14px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '600' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '220ms',
+        'surface-exit': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Alata&amp;family=Instrument+Sans:wght@400;500;600;700&amp;family=Source+Code+Pro:wght@500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+  </style>
+</head>
+<body class="bg-dark-surface text-dark-on-surface font-body antialiased selection:bg-bullish selection:text-on-bullish">
+  <div class="min-h-[884px] max-w-md mx-auto bg-dark-surface flex flex-col relative" data-stitch-vh="min-h-[884px]===min-h-screen">
+
+    <!-- Top App Shell Header -->
+    <header class="sticky top-0 z-20 bg-dark-surface border-b border-dark-outline-variant px-page-margin py-gutter-md flex items-center justify-between gap-gutter-md">
+      <div class="flex items-center gap-gutter-md min-w-0">
+        <div class="w-10 h-10 rounded bg-dark-surface-container border border-dark-outline-variant flex items-center justify-center shrink-0" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+            <line x1="8" y1="3" x2="8" y2="21" stroke="#00D084" stroke-width="2" stroke-linecap="round"></line>
+            <rect x="5" y="7" width="6" height="9" rx="1.5" fill="#00D084"></rect>
+            <line x1="16" y1="4" x2="16" y2="20" stroke="#FBA315" stroke-width="2" stroke-linecap="round"></line>
+            <rect x="13" y="8" width="6" height="7" rx="1.5" fill="#FBA315"></rect>
+          </svg>
+        </div>
+        <div class="flex flex-col min-w-0">
+          <h1 class="font-headline text-headline-md text-dark-on-surface leading-tight" data-design-text-token="headline-md">Side Candle</h1>
+          <p class="font-body text-body-sm text-dark-on-surface-variant" data-design-text-token="body-sm">Live Chart • DEMO Safe</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-gutter-sm shrink-0">
+        <!-- COMPONENT: chip-action -->
+        <button data-component-id="chip-action" data-component-type="chip" data-component-variant="action" type="button" class="inline-flex items-center justify-center px-gutter-md py-gutter-xs rounded-full bg-dark-surface-container-high border border-warning text-dark-tertiary font-label text-label-sm">
+          <span data-design-text-token="label-sm">DEMO</span>
+        </button>
+
+        <!-- COMPONENT: button-icon -->
+        <button data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="Refresh market feed" class="inline-flex items-center justify-center w-9 h-9 rounded-full bg-dark-surface-container-high border border-dark-outline-variant text-dark-on-surface transition-colors duration-state-change hover:bg-dark-surface-container-highest focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dark-primary">
+          <span class="material-symbols-outlined text-[20px]" aria-hidden="true">refresh</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Scrollable Content -->
+    <main class="flex-1 px-page-margin pt-gutter-md pb-24 flex flex-col gap-gutter-md">
+
+      <!-- Broker Connection Strip -->
+      <!-- COMPONENT: card-interactive -->
+      <a href="#exness-connection" data-component-id="card-interactive" data-component-type="card" data-component-variant="interactive" class="rounded-md bg-dark-surface-container-low border border-dark-outline-variant px-gutter-md py-gutter-md flex items-center justify-between gap-gutter-md transition-colors duration-state-change hover:bg-dark-surface-container-high">
+        <div class="flex items-center gap-gutter-md min-w-0">
+          <div class="w-9 h-9 rounded bg-dark-surface-container-high border border-dark-outline-variant flex items-center justify-center text-dark-tertiary shrink-0">
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">account_balance_wallet</span>
+          </div>
+          <div class="flex flex-col gap-gutter-xs min-w-0">
+            <div class="flex items-center gap-gutter-xs flex-nowrap">
+              <span class="font-title text-title-md text-dark-on-surface whitespace-nowrap" data-design-text-token="title-md">Exness Offline</span>
+              <span class="px-gutter-sm py-0.5 rounded-full bg-dark-surface-container-highest text-dark-tertiary font-label text-label-sm shrink-0" data-design-text-token="label-sm">DEMO</span>
+            </div>
+            <p class="font-body text-body-sm text-dark-on-surface-variant" data-design-text-token="body-sm">Tap to connect Exness API / MT5</p>
+          </div>
+        </div>
+        <div class="flex flex-col items-end shrink-0">
+          <span class="font-mono text-mono-md text-dark-on-surface tabular-nums" data-design-text-token="mono-md">+0.00 USD</span>
+          <span class="font-body text-body-sm text-dark-on-surface-variant tabular-nums" data-design-text-token="body-sm">0 open</span>
+        </div>
+      </a>
+
+      <!-- Symbol & Live Price Card -->
+      <!-- COMPONENT: card-elevated -->
+      <section data-component-id="card-elevated" data-component-type="card" data-component-variant="elevated" class="rounded-md bg-dark-surface-container border border-dark-outline-variant p-gutter-lg flex flex-col gap-gutter-md">
+        <div class="flex items-start justify-between gap-gutter-md">
+          <button type="button" class="flex flex-col items-start gap-gutter-xs text-left group">
+            <div class="flex items-center gap-gutter-xs">
+              <span class="font-headline text-headline-md text-dark-on-surface" data-design-text-token="headline-md">BTCUSDT</span>
+              <span class="material-symbols-outlined text-[20px] text-dark-on-surface-variant group-hover:text-dark-on-surface" aria-hidden="true">expand_more</span>
+            </div>
+            <span class="font-body text-body-sm text-dark-on-surface-variant" data-design-text-token="body-sm">Bitcoin / Tether</span>
+          </button>
+
+          <div class="flex flex-col items-end gap-gutter-xs">
+            <span class="font-mono text-mono-lg text-bearish tabular-nums" data-design-text-token="mono-lg">42,360.005</span>
+            <div class="flex items-center gap-gutter-sm">
+              <span class="font-mono text-mono-sm text-bearish tabular-nums" data-design-text-token="mono-sm">-17.04%</span>
+              <span class="font-mono text-mono-sm text-dark-secondary tabular-nums" data-design-text-token="mono-sm">Bar 00:44</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="pt-gutter-sm border-t border-dark-outline-variant flex items-center justify-between gap-gutter-xs">
+          <div class="flex items-center gap-gutter-sm min-w-0">
+            <span class="font-mono text-mono-sm text-dark-on-surface-variant tabular-nums whitespace-nowrap" data-design-text-token="mono-sm">Bid 42360.00</span>
+            <span class="font-mono text-mono-sm text-dark-on-surface-variant tabular-nums whitespace-nowrap" data-design-text-token="mono-sm">Ask 42360.01</span>
+          </div>
+          <div class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-full bg-dark-surface-container-high border border-bullish text-dark-primary shrink-0 whitespace-nowrap">
+            <span class="material-symbols-outlined text-[14px]" aria-hidden="true">sensors</span>
+            <span class="font-label text-label-sm" data-design-text-token="label-sm">Live Connected</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Timeframe & Chart Mode Controls -->
+      <section class="flex flex-col gap-gutter-sm" aria-label="Chart controls">
+        <div class="grid grid-cols-6 gap-gutter-xs" role="group" aria-label="Timeframe selector">
+          <!-- COMPONENT: chip-filter-active -->
+          <button data-component-id="chip-filter-active" data-component-type="chip" data-component-variant="filter" aria-pressed="true" type="button" class="tf-chip inline-flex items-center justify-center py-gutter-sm rounded-full bg-bullish text-on-bullish font-label text-label-md transition-colors duration-state-change">
+            <span data-design-text-token="label-md">1m</span>
+          </button>
+          <!-- COMPONENT: chip-filter -->
+          <button data-component-id="chip-filter" data-component-type="chip" data-component-variant="filter" aria-pressed="false" type="button" class="tf-chip inline-flex items-center justify-center py-gutter-sm rounded-full bg-dark-surface-container-high border border-dark-outline-variant text-dark-on-surface-variant font-label text-label-md transition-colors duration-state-change hover:text-dark-on-surface">
+            <span data-design-text-token="label-md">5m</span>
+          </button>
+          <button data-component-id="chip-filter" data-component-type="chip" data-component-variant="filter" aria-pressed="false" type="button" class="tf-chip inline-flex items-center justify-center py-gutter-sm rounded-full bg-dark-surface-container-high border border-dark-outline-variant text-dark-on-surface-variant font-label text-label-md transition-colors duration-state-change hover:text-dark-on-surface">
+            <span data-design-text-token="label-md">15m</span>
+          </button>
+          <button data-component-id="chip-filter" data-component-type="chip" data-component-variant="filter" aria-pressed="false" type="button" class="tf-chip inline-flex items-center justify-center py-gutter-sm rounded-full bg-dark-surface-container-high border border-dark-outline-variant text-dark-on-surface-variant font-label text-label-md transition-colors duration-state-change hover:text-dark-on-surface">
+            <span data-design-text-token="label-md">30m</span>
+          </button>
+          <button data-component-id="chip-filter" data-component-type="chip" data-component-variant="filter" aria-pressed="false" type="button" class="tf-chip inline-flex items-center justify-center py-gutter-sm rounded-full bg-dark-surface-container-high border border-dark-outline-variant text-dark-on-surface-variant font-label text-label-md transition-colors duration-state-change hover:text-dark-on-surface">
+            <span data-design-text-token="label-md">1H</span>
+          </button>
+          <button data-component-id="chip-filter" data-component-type="chip" data-component-variant="filter" aria-pressed="false" type="button" class="tf-chip inline-flex items-center justify-center py-gutter-sm rounded-full bg-dark-surface-container-high border border-dark-outline-variant text-dark-on-surface-variant font-label text-label-md transition-colors duration-state-change hover:text-dark-on-surface">
+            <span data-design-text-token="label-md">4H</span>
+          </button>
+        </div>
+
+        <div class="flex items-center justify-between gap-gutter-sm">
+          <div class="flex items-center gap-gutter-xs">
+            <button type="button" aria-pressed="true" class="chart-type-btn px-gutter-md py-gutter-sm rounded-full bg-dark-surface-container-highest border border-dark-secondary text-dark-secondary font-label text-label-md transition-colors duration-state-change">
+              <span data-design-text-token="label-md">Candles</span>
+            </button>
+            <button type="button" aria-pressed="false" class="chart-type-btn px-gutter-md py-gutter-sm rounded-full bg-dark-surface-container-high border border-dark-outline-variant text-dark-on-surface-variant font-label text-label-md transition-colors duration-state-change">
+              <span data-design-text-token="label-md">Line</span>
+            </button>
+            <button type="button" aria-pressed="false" class="chart-type-btn px-gutter-md py-gutter-sm rounded-full bg-dark-surface-container-high border border-dark-outline-variant text-dark-on-surface-variant font-label text-label-md transition-colors duration-state-change">
+              <span data-design-text-token="label-md">Area</span>
+            </button>
+          </div>
+
+          <!-- COMPONENT: chip-with-icon -->
+          <button data-component-id="chip-with-icon" data-component-type="chip" data-component-variant="with-icon" type="button" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-dark-surface-container-high border border-dark-outline-variant text-dark-secondary font-label text-label-md transition-colors duration-state-change hover:bg-dark-surface-container-highest">
+            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">tune</span>
+            <span data-design-text-token="label-md">Indicators</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- TradingView-Style Candlestick Chart Card -->
+      <section class="rounded-md bg-dark-surface-container-lowest border border-dark-outline-variant overflow-hidden flex flex-col">
+        <!-- OHLC Header -->
+        <div class="px-gutter-md py-gutter-sm border-b border-dark-outline-variant flex items-center justify-between gap-gutter-sm bg-dark-surface-container-low">
+          <span class="font-label text-label-md text-dark-on-surface" data-design-text-token="label-md">BTCUSDT • 1m</span>
+          <div class="flex items-center gap-gutter-sm font-mono text-mono-sm tabular-nums">
+            <span class="text-dark-on-surface-variant" data-design-text-token="mono-sm">O:42502</span>
+            <span class="text-dark-primary" data-design-text-token="mono-sm">H:42502</span>
+            <span class="text-bearish" data-design-text-token="mono-sm">L:42360</span>
+          </div>
+        </div>
+
+        <!-- Candlestick SVG + Price Scale -->
+        <div class="relative flex items-stretch h-72">
+          <!-- Chart Plot Area -->
+          <div class="flex-1 relative">
+            <svg viewBox="0 0 280 240" class="w-full h-full" preserveAspectRatio="none" role="img" aria-label="BTCUSDT 1-minute candlestick chart">
+              <!-- Subtle Gridlines -->
+              <line x1="0" y1="40" x2="280" y2="40" stroke="#242C26" stroke-width="1"></line>
+              <line x1="0" y1="90" x2="280" y2="90" stroke="#242C26" stroke-width="1"></line>
+              <line x1="0" y1="140" x2="280" y2="140" stroke="#242C26" stroke-width="1"></line>
+              <line x1="0" y1="190" x2="280" y2="190" stroke="#242C26" stroke-width="1"></line>
+
+              <!-- Vertical Time Gridlines -->
+              <line x1="60" y1="0" x2="60" y2="240" stroke="#19211C" stroke-width="1"></line>
+              <line x1="140" y1="0" x2="140" y2="240" stroke="#19211C" stroke-width="1"></line>
+              <line x1="220" y1="0" x2="220" y2="240" stroke="#19211C" stroke-width="1"></line>
+
+              <!-- EMA 21 Line (Amber) -->
+              <path d="M0,125 Q40,95 80,105 T160,155 T240,175 L280,185" fill="none" stroke="#FBA315" stroke-width="1.5" stroke-opacity="0.8"></path>
+              <!-- EMA 9 Line (Cyan) -->
+              <path d="M0,115 Q40,78 80,108 T160,165 T240,182 L280,192" fill="none" stroke="#7BD0FF" stroke-width="1.5" stroke-opacity="0.9"></path>
+
+              <!-- Current Price Dashed Line -->
+              <line x1="0" y1="190" x2="280" y2="190" stroke="#FF5C6C" stroke-width="1" stroke-dasharray="3 3"></line>
+
+              <!-- Candlesticks (Bullish #00D084, Bearish #FF5C6C) -->
+              <!-- Bullish cluster -->
+              <line x1="12" y1="110" x2="12" y2="155" stroke="#00D084" stroke-width="1.5"></line><rect x="9" y="122" width="6" height="24" fill="#00D084" rx="1"></rect>
+              <line x1="24" y1="95" x2="24" y2="132" stroke="#00D084" stroke-width="1.5"></line><rect x="21" y="102" width="6" height="22" fill="#00D084" rx="1"></rect>
+              <line x1="36" y1="80" x2="36" y2="115" stroke="#00D084" stroke-width="1.5"></line><rect x="33" y="88" width="6" height="18" fill="#00D084" rx="1"></rect>
+              <line x1="48" y1="62" x2="48" y2="105" stroke="#00D084" stroke-width="1.5"></line><rect x="45" y="70" width="6" height="22" fill="#00D084" rx="1"></rect>
+              <line x1="60" y1="45" x2="60" y2="85" stroke="#00D084" stroke-width="1.5"></line><rect x="57" y="54" width="6" height="20" fill="#00D084" rx="1"></rect>
+              <!-- Bearish pullback -->
+              <line x1="72" y1="52" x2="72" y2="96" stroke="#FF5C6C" stroke-width="1.5"></line><rect x="69" y="60" width="6" height="28" fill="#FF5C6C" rx="1"></rect>
+              <line x1="84" y1="78" x2="84" y2="124" stroke="#FF5C6C" stroke-width="1.5"></line><rect x="81" y="86" width="6" height="28" fill="#FF5C6C" rx="1"></rect>
+              <line x1="96" y1="95" x2="96" y2="138" stroke="#00D084" stroke-width="1.5"></line><rect x="93" y="104" width="6" height="18" fill="#00D084" rx="1"></rect>
+              <line x1="108" y1="98" x2="108" y2="148" stroke="#FF5C6C" stroke-width="1.5"></line><rect x="105" y="108" width="6" height="32" fill="#FF5C6C" rx="1"></rect>
+              <line x1="120" y1="128" x2="120" y2="178" stroke="#FF5C6C" stroke-width="1.5"></line><rect x="117" y="138" width="6" height="30" fill="#FF5C6C" rx="1"></rect>
+              <!-- Mid bounce -->
+              <line x1="132" y1="142" x2="132" y2="188" stroke="#00D084" stroke-width="1.5"></line><rect x="129" y="152" width="6" height="24" fill="#00D084" rx="1"></rect>
+              <line x1="144" y1="115" x2="144" y2="165" stroke="#00D084" stroke-width="1.5"></line><rect x="141" y="126" width="6" height="28" fill="#00D084" rx="1"></rect>
+              <line x1="156" y1="122" x2="156" y2="172" stroke="#FF5C6C" stroke-width="1.5"></line><rect x="153" y="132" width="6" height="26" fill="#FF5C6C" rx="1"></rect>
+              <line x1="168" y1="148" x2="168" y2="196" stroke="#FF5C6C" stroke-width="1.5"></line><rect x="165" y="158" width="6" height="28" fill="#FF5C6C" rx="1"></rect>
+              <line x1="180" y1="165" x2="180" y2="210" stroke="#FF5C6C" stroke-width="1.5"></line><rect x="177" y="176" width="6" height="22" fill="#FF5C6C" rx="1"></rect>
+              <!-- Recovery & current price -->
+              <line x1="192" y1="175" x2="192" y2="218" stroke="#00D084" stroke-width="1.5"></line><rect x="189" y="186" width="6" height="20" fill="#00D084" rx="1"></rect>
+              <line x1="204" y1="162" x2="204" y2="205" stroke="#00D084" stroke-width="1.5"></line><rect x="201" y="172" width="6" height="22" fill="#00D084" rx="1"></rect>
+              <line x1="216" y1="155" x2="216" y2="198" stroke="#FF5C6C" stroke-width="1.5"></line><rect x="213" y="168" width="6" height="22" fill="#FF5C6C" rx="1"></rect>
+              <line x1="228" y1="145" x2="228" y2="192" stroke="#00D084" stroke-width="1.5"></line><rect x="225" y="156" width="6" height="24" fill="#00D084" rx="1"></rect>
+              <line x1="240" y1="152" x2="240" y2="204" stroke="#FF5C6C" stroke-width="1.5"></line><rect x="237" y="162" width="6" height="30" fill="#FF5C6C" rx="1"></rect>
+              <line x1="252" y1="170" x2="252" y2="212" stroke="#00D084" stroke-width="1.5"></line><rect x="249" y="178" width="6" height="20" fill="#00D084" rx="1"></rect>
+              <line x1="264" y1="176" x2="264" y2="208" stroke="#FF5C6C" stroke-width="1.5"></line><rect x="261" y="182" width="6" height="16" fill="#FF5C6C" rx="1"></rect>
+            </svg>
+          </div>
+
+          <!-- Right Y-Axis Price Scale -->
+          <div class="w-20 border-l border-dark-outline-variant bg-dark-surface-container-low py-gutter-sm px-gutter-xs flex flex-col justify-between items-end font-mono text-mono-sm tabular-nums shrink-0">
+            <span class="text-dark-on-surface-variant" data-design-text-token="mono-sm">43273.78</span>
+            <span class="text-dark-on-surface-variant" data-design-text-token="mono-sm">42989.04</span>
+            <span class="text-dark-on-surface-variant" data-design-text-token="mono-sm">42704.29</span>
+            <span class="px-gutter-xs py-0.5 rounded-sm bg-bearish text-on-bearish font-mono text-mono-sm" data-design-text-token="mono-sm">42360.01</span>
+            <span class="px-gutter-xs py-0.5 rounded-sm bg-bullish text-on-bullish font-mono text-mono-sm" data-design-text-token="mono-sm">42003.80</span>
+          </div>
+        </div>
+
+        <!-- Bottom Time Axis -->
+        <div class="px-gutter-md py-gutter-xs border-t border-dark-outline-variant bg-dark-surface-container-low flex items-center justify-between pr-24 font-mono text-mono-sm text-dark-on-surface-variant tabular-nums">
+          <span data-design-text-token="mono-sm">21:20</span>
+          <span data-design-text-token="mono-sm">21:30</span>
+          <span data-design-text-token="mono-sm">21:40</span>
+          <span data-design-text-token="mono-sm">21:50</span>
+        </div>
+      </section>
+
+      <!-- Automated Broker Execution Card -->
+      <!-- COMPONENT: card-action -->
+      <section data-component-id="card-action" data-component-type="card" data-component-variant="action" class="rounded-md bg-dark-surface-container border border-dark-outline-variant p-gutter-lg flex flex-col gap-gutter-md">
+        <!-- Toggle 1 -->
+        <label data-component-id="toggle-description" data-component-type="toggle" data-component-variant="with-description" class="flex items-center justify-between gap-gutter-md cursor-pointer">
+          <div class="flex flex-col gap-gutter-xs">
+            <span class="font-title text-title-md text-dark-on-surface" data-design-text-token="title-md">Automated Broker Execution</span>
+            <span class="font-body text-body-sm text-dark-on-surface-variant" data-design-text-token="body-sm" id="auto-exec-desc">Manual Approval • Exness Official API</span>
+          </div>
+          <button type="button" role="switch" aria-checked="true" aria-describedby="auto-exec-desc" class="toggle-btn relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center justify-end rounded-full bg-bullish p-0.5 transition-colors duration-state-change">
+            <span class="pointer-events-none inline-block h-5 w-5 rounded-full bg-on-bullish"></span>
+          </button>
+        </label>
+
+        <!-- Account Mode Segmented Selector -->
+        <div class="grid grid-cols-2 gap-gutter-sm">
+          <button type="button" aria-pressed="true" class="py-gutter-sm px-gutter-md rounded-full bg-dark-surface-container-highest border border-dark-secondary text-dark-secondary font-label text-label-md text-center transition-colors duration-state-change">
+            <span data-design-text-token="label-md">Paper / DEMO</span>
+          </button>
+          <button type="button" aria-pressed="false" class="py-gutter-sm px-gutter-md rounded-full bg-dark-surface-container-low border border-dark-outline-variant text-dark-on-surface-variant font-label text-label-md text-center transition-colors duration-state-change hover:text-dark-on-surface">
+            <span data-design-text-token="label-md">Live / REAL</span>
+          </button>
+        </div>
+
+        <!-- Toggle 2 -->
+        <div class="pt-gutter-sm border-t border-dark-outline-variant">
+          <label data-component-id="toggle-description" data-component-type="toggle" data-component-variant="with-description" class="flex items-center justify-between gap-gutter-md cursor-pointer">
+            <div class="flex flex-col gap-gutter-xs">
+              <span class="font-title text-title-md text-dark-on-surface" data-design-text-token="title-md">Intrabar Provisional Signals</span>
+              <span class="font-body text-body-sm text-dark-on-surface-variant" data-design-text-token="body-sm" id="intrabar-desc">Locked to confirmed candle close</span>
+            </div>
+            <button type="button" role="switch" aria-checked="false" aria-describedby="intrabar-desc" class="toggle-btn relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center justify-start rounded-full bg-dark-surface-container-highest border border-dark-outline-variant p-0.5 transition-colors duration-state-change">
+              <span class="pointer-events-none inline-block h-5 w-5 rounded-full bg-dark-on-surface-variant"></span>
+            </button>
+          </label>
+        </div>
+
+        <!-- Action Row -->
+        <footer class="grid grid-cols-2 gap-gutter-sm pt-gutter-xs">
+          <!-- COMPONENT: button-destructive -->
+          <button data-component-id="button-destructive" data-component-type="button" data-component-variant="destructive" type="button" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-md rounded-full bg-bearish text-on-bearish font-label text-label-md transition-colors duration-state-change hover:opacity-90 active:scale-95">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">warning</span>
+            <span data-design-text-token="label-md">Emergency Stop</span>
+          </button>
+
+          <!-- COMPONENT: button-secondary -->
+          <button data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" type="button" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-md rounded-full bg-dark-surface-container-high border border-dark-outline-variant text-dark-primary font-label text-label-md transition-colors duration-state-change hover:bg-dark-surface-container-highest">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">open_in_new</span>
+            <span data-design-text-token="label-md">Exness App</span>
+          </button>
+        </footer>
+      </section>
+
+      <!-- Live Engine Telemetry Card -->
+      <!-- COMPONENT: card-elevated -->
+      <section data-component-id="card-elevated" data-component-type="card" data-component-variant="elevated" class="rounded-md bg-dark-surface-container border border-dark-outline-variant p-gutter-lg flex flex-col gap-gutter-md">
+        <header class="flex items-center justify-between gap-gutter-sm">
+          <h2 class="font-title text-title-md text-dark-on-surface" data-design-text-token="title-md">Live Engine Telemetry</h2>
+          <div class="inline-flex items-center gap-gutter-xs text-dark-primary">
+            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">wifi</span>
+            <span class="font-label text-label-md" data-design-text-token="label-md">Feed Healthy</span>
+          </div>
+        </header>
+
+        <!-- 3-Column Metric Tiles -->
+        <div class="grid grid-cols-3 gap-gutter-sm items-stretch">
+          <div class="h-full rounded bg-dark-surface-container-high border border-dark-outline-variant p-gutter-md flex flex-col justify-between gap-gutter-xs">
+            <span class="font-label text-label-sm text-dark-on-surface-variant" data-design-text-token="label-sm">Trend</span>
+            <span class="font-title text-title-md text-bearish" data-design-text-token="title-md">Bearish</span>
+          </div>
+          <div class="h-full rounded bg-dark-surface-container-high border border-dark-outline-variant p-gutter-md flex flex-col justify-between gap-gutter-xs">
+            <span class="font-label text-label-sm text-dark-on-surface-variant" data-design-text-token="label-sm">RSI 14</span>
+            <span class="font-mono text-mono-md text-dark-secondary tabular-nums" data-design-text-token="mono-md">53.8</span>
+          </div>
+          <div class="h-full rounded bg-dark-surface-container-high border border-dark-outline-variant p-gutter-md flex flex-col justify-between gap-gutter-xs">
+            <span class="font-label text-label-sm text-dark-on-surface-variant" data-design-text-token="label-sm">Active Bots</span>
+            <span class="font-mono text-mono-md text-dark-on-surface tabular-nums" data-design-text-token="mono-md">4</span>
+          </div>
+        </div>
+
+        <!-- Indicator Values List -->
+        <div class="flex flex-col gap-gutter-sm pt-gutter-xs border-t border-dark-outline-variant">
+          <div class="flex items-center justify-between gap-gutter-sm">
+            <span class="font-body text-body-sm text-dark-on-surface-variant" data-design-text-token="body-sm">EMA 9 / EMA 21</span>
+            <span class="font-mono text-mono-sm text-dark-on-surface tabular-nums" data-design-text-token="mono-sm">42,394.08 / 42,342.34</span>
+          </div>
+          <div class="flex items-center justify-between gap-gutter-sm">
+            <span class="font-body text-body-sm text-dark-on-surface-variant" data-design-text-token="body-sm">EMA 50 / EMA 200</span>
+            <span class="font-mono text-mono-sm text-dark-on-surface tabular-nums" data-design-text-token="mono-sm">42,408.27 / 42,585.72</span>
+          </div>
+          <div class="flex items-center justify-between gap-gutter-sm">
+            <span class="font-body text-body-sm text-dark-on-surface-variant" data-design-text-token="body-sm">PDH / PDL</span>
+            <span class="font-mono text-mono-sm text-dark-on-surface tabular-nums" data-design-text-token="mono-sm">51,246.81 / 40,832.87</span>
+          </div>
+          <div class="flex items-center justify-between gap-gutter-sm">
+            <span class="font-body text-body-sm text-dark-on-surface-variant" data-design-text-token="body-sm">Order Lifecycle</span>
+            <span class="px-gutter-sm py-0.5 rounded-sm bg-dark-surface-container-highest border border-dark-outline-variant font-mono text-mono-sm text-dark-on-surface" data-design-text-token="mono-sm">MANUAL_REJECTED</span>
+          </div>
+        </div>
+      </section>
+
+    </main>
+
+    <!-- Bottom Navigation Bar (App Shell) -->
+    <nav aria-label="Primary navigation" class="fixed bottom-0 inset-x-0 max-w-md mx-auto z-30 bg-dark-surface-container-highest border-t border-dark-outline-variant px-gutter-sm py-gutter-sm">
+      <div class="grid grid-cols-5 gap-gutter-xs">
+        <a href="#chart" aria-current="page" class="flex flex-col items-center justify-center gap-gutter-xs py-gutter-xs rounded bg-dark-surface-container text-dark-primary">
+          <span class="material-symbols-outlined text-[20px]" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">candlestick_chart</span>
+          <span class="font-label text-label-sm" data-design-text-token="label-sm">Chart</span>
+        </a>
+        <a href="#manual" class="flex flex-col items-center justify-center gap-gutter-xs py-gutter-xs rounded text-dark-on-surface-variant hover:text-dark-on-surface transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[20px]" aria-hidden="true">swap_vert</span>
+          <span class="font-label text-label-sm" data-design-text-token="label-sm">Manual</span>
+        </a>
+        <a href="#auto" class="flex flex-col items-center justify-center gap-gutter-xs py-gutter-xs rounded text-dark-on-surface-variant hover:text-dark-on-surface transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[20px]" aria-hidden="true">auto_awesome</span>
+          <span class="font-label text-label-sm" data-design-text-token="label-sm">Auto</span>
+        </a>
+        <a href="#history" class="flex flex-col items-center justify-center gap-gutter-xs py-gutter-xs rounded text-dark-on-surface-variant hover:text-dark-on-surface transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[20px]" aria-hidden="true">history</span>
+          <span class="font-label text-label-sm" data-design-text-token="label-sm">History</span>
+        </a>
+        <a href="#settings" class="flex flex-col items-center justify-center gap-gutter-xs py-gutter-xs rounded text-dark-on-surface-variant hover:text-dark-on-surface transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[20px]" aria-hidden="true">settings</span>
+          <span class="font-label text-label-sm" data-design-text-token="label-sm">Settings</span>
+        </a>
+      </div>
+    </nav>
+
+  </div>
+
+  <script>
+    // Interactive timeframe chip selection
+    document.querySelectorAll('.tf-chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tf-chip').forEach((other) => {
+          other.setAttribute('aria-pressed', 'false');
+          other.className = 'tf-chip inline-flex items-center justify-center py-gutter-sm rounded-full bg-dark-surface-container-high border border-dark-outline-variant text-dark-on-surface-variant font-label text-label-md transition-colors duration-state-change hover:text-dark-on-surface';
+        });
+        btn.setAttribute('aria-pressed', 'true');
+        btn.className = 'tf-chip inline-flex items-center justify-center py-gutter-sm rounded-full bg-bullish text-on-bullish font-label text-label-md transition-colors duration-state-change';
+      });
+    });
+
+    // Interactive toggle switches
+    document.querySelectorAll('.toggle-btn').forEach((sw) => {
+      sw.addEventListener('click', (e) => {
+        e.preventDefault();
+        const isChecked = sw.getAttribute('aria-checked') === 'true';
+        const next = !isChecked;
+        sw.setAttribute('aria-checked', String(next));
+        const thumb = sw.querySelector('span');
+        if (next) {
+          sw.classList.remove('justify-start', 'bg-dark-surface-container-highest', 'border', 'border-dark-outline-variant');
+          sw.classList.add('justify-end', 'bg-bullish');
+          thumb.classList.remove('bg-dark-on-surface-variant');
+          thumb.classList.add('bg-on-bullish');
+        } else {
+          sw.classList.remove('justify-end', 'bg-bullish');
+          sw.classList.add('justify-start', 'bg-dark-surface-container-highest', 'border', 'border-dark-outline-variant');
+          thumb.classList.remove('bg-on-bullish');
+          thumb.classList.add('bg-dark-on-surface-variant');
+        }
+      });
+    });
+  </script>
+
+
+</body></html>

@@ -1,0 +1,396 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidServerTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidStringList(listVal, maxItems) {
+      return listVal is list &&
+        listVal.size() <= maxItems &&
+        (listVal.size() == 0 || listVal[0] is string);
+    }
+
+    function isValidBotLanguage(lang) {
+      return lang is string && (lang == 'PYTHON_MT5_BOT' || lang == 'PYTHON_API' || lang == 'PINE_COMPAT');
+    }
+
+    function isValidBotExecutionMode(mode) {
+      return mode is string && (mode == 'PAPER_TRADING' || mode == 'ALERT_ONLY' || mode == 'LIVE_TRADING');
+    }
+
+    function isValidBotSignalStatus(status) {
+      return status is string && (
+        status == 'PENDING' ||
+        status == 'PROCESSING' ||
+        status == 'EXECUTED' ||
+        status == 'REJECTED' ||
+        status == 'UNCERTAIN' ||
+        status == 'SKIPPED' ||
+        status == 'CANCELLED'
+      );
+    }
+
+    // --- Validation Blueprints ---
+    function isValidTradeJournalEntry(data, userId, tradeKey) {
+      return data.keys().hasAll([
+          'userId', 'tradeKey', 'symbol', 'direction',
+          'setupTags', 'disciplineTags', 'rating', 'notes',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'tradeKey', 'symbol', 'direction',
+          'setupTags', 'disciplineTags', 'rating', 'notes',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.userId is string && data.userId == userId &&
+        data.tradeKey is string && data.tradeKey == tradeKey && isValidId(data.tradeKey) &&
+        data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 24 &&
+        data.direction is string && (data.direction == 'BUY' || data.direction == 'SELL') &&
+        isValidStringList(data.setupTags, 10) &&
+        isValidStringList(data.disciplineTags, 10) &&
+        data.rating is int && data.rating >= 0 && data.rating <= 5 &&
+        data.notes is string && data.notes.size() <= 1000 &&
+        isValidServerTimestamp(data.createdAt) &&
+        isValidServerTimestamp(data.updatedAt);
+    }
+
+    function isValidTradeHistoryBackup(data, userId, orderId) {
+      return data.keys().hasAll([
+          'userId', 'brokerOrderId', 'symbol', 'direction',
+          'lotSize', 'entryPrice', 'exitPrice', 'realizedPnlUsd',
+          'strategyName', 'openedAtEpochMs', 'closedAtEpochMs',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'brokerOrderId', 'symbol', 'direction',
+          'lotSize', 'entryPrice', 'exitPrice', 'realizedPnlUsd',
+          'strategyName', 'openedAtEpochMs', 'closedAtEpochMs',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.userId is string && data.userId == userId &&
+        data.brokerOrderId is string && data.brokerOrderId == orderId && isValidId(data.brokerOrderId) &&
+        data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 24 &&
+        data.direction is string && (data.direction == 'BUY' || data.direction == 'SELL') &&
+        data.lotSize is number && data.lotSize > 0 && data.lotSize <= 1000 &&
+        data.entryPrice is number && data.entryPrice >= 0 &&
+        data.exitPrice is number && data.exitPrice >= 0 &&
+        data.realizedPnlUsd is number &&
+        data.strategyName is string && data.strategyName.size() <= 120 &&
+        data.openedAtEpochMs is int && data.openedAtEpochMs >= 0 &&
+        data.closedAtEpochMs is int && data.closedAtEpochMs >= 0 &&
+        isValidServerTimestamp(data.createdAt) &&
+        isValidServerTimestamp(data.updatedAt);
+    }
+
+    function isValidWatchlistPreference(data, userId) {
+      return data.keys().hasAll(['userId', 'favoriteSymbols', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'favoriteSymbols', 'createdAt', 'updatedAt']) &&
+        data.userId is string && data.userId == userId &&
+        isValidStringList(data.favoriteSymbols, 30) &&
+        isValidServerTimestamp(data.createdAt) &&
+        isValidServerTimestamp(data.updatedAt);
+    }
+
+    function isValidTradingBotCloud(data, userId, botId) {
+      return data.keys().hasAll([
+          'userId', 'botId', 'name', 'description', 'language',
+          'instrumentsCsv', 'timeframe', 'code', 'executionMode',
+          'lotSize', 'stopLossPoints', 'takeProfitPoints',
+          'requireStopLoss', 'maxOpenTrades', 'maxDailyLossUsd',
+          'versionNumber', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'botId', 'name', 'description', 'language',
+          'instrumentsCsv', 'timeframe', 'code', 'executionMode',
+          'lotSize', 'stopLossPoints', 'takeProfitPoints',
+          'requireStopLoss', 'maxOpenTrades', 'maxDailyLossUsd',
+          'versionNumber', 'createdAt', 'updatedAt'
+        ]) &&
+        data.userId is string && data.userId == userId &&
+        data.botId is string && data.botId == botId && isValidId(data.botId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.description is string && data.description.size() <= 400 &&
+        isValidBotLanguage(data.language) &&
+        data.instrumentsCsv is string && data.instrumentsCsv.size() >= 1 && data.instrumentsCsv.size() <= 200 &&
+        data.timeframe is string && data.timeframe.size() >= 1 && data.timeframe.size() <= 12 &&
+        data.code is string && data.code.size() >= 1 && data.code.size() <= 60000 &&
+        isValidBotExecutionMode(data.executionMode) &&
+        data.lotSize is number && data.lotSize > 0 && data.lotSize <= 100 &&
+        data.stopLossPoints is number && data.stopLossPoints >= 0 && data.stopLossPoints <= 100000 &&
+        data.takeProfitPoints is number && data.takeProfitPoints >= 0 && data.takeProfitPoints <= 100000 &&
+        data.requireStopLoss is bool &&
+        data.maxOpenTrades is int && data.maxOpenTrades >= 1 && data.maxOpenTrades <= 50 &&
+        data.maxDailyLossUsd is number && data.maxDailyLossUsd >= 0 && data.maxDailyLossUsd <= 1000000 &&
+        data.versionNumber is int && data.versionNumber >= 1 && data.versionNumber <= 10000 &&
+        isValidServerTimestamp(data.createdAt) &&
+        isValidServerTimestamp(data.updatedAt);
+    }
+
+    function isValidBotVersionSnapshot(data, userId, versionId) {
+      return data.keys().hasAll([
+          'userId', 'versionId', 'botId', 'versionNumber',
+          'botName', 'language', 'code', 'changeNote', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'versionId', 'botId', 'versionNumber',
+          'botName', 'language', 'code', 'changeNote', 'createdAt'
+        ]) &&
+        data.userId is string && data.userId == userId &&
+        data.versionId is string && data.versionId == versionId && isValidId(data.versionId) &&
+        data.botId is string && isValidId(data.botId) &&
+        data.versionNumber is int && data.versionNumber >= 1 && data.versionNumber <= 10000 &&
+        data.botName is string && data.botName.size() >= 1 && data.botName.size() <= 100 &&
+        isValidBotLanguage(data.language) &&
+        data.code is string && data.code.size() >= 1 && data.code.size() <= 60000 &&
+        data.changeNote is string && data.changeNote.size() <= 240 &&
+        isValidServerTimestamp(data.createdAt);
+    }
+
+    function isValidBotRunSummary(data, userId, runId) {
+      return data.keys().hasAll([
+          'userId', 'runId', 'botId', 'botName', 'mode',
+          'symbol', 'timeframe', 'status', 'totalTrades',
+          'netPnlUsd', 'winRatePercent', 'maxDrawdownPercent',
+          'summaryNote', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'runId', 'botId', 'botName', 'mode',
+          'symbol', 'timeframe', 'status', 'totalTrades',
+          'netPnlUsd', 'winRatePercent', 'maxDrawdownPercent',
+          'summaryNote', 'createdAt', 'updatedAt'
+        ]) &&
+        data.userId is string && data.userId == userId &&
+        data.runId is string && data.runId == runId && isValidId(data.runId) &&
+        data.botId is string && isValidId(data.botId) &&
+        data.botName is string && data.botName.size() >= 1 && data.botName.size() <= 100 &&
+        data.mode is string && (data.mode == 'BACKTEST' || data.mode == 'PAPER_TRADING' || data.mode == 'LIVE_TRADING') &&
+        data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 24 &&
+        data.timeframe is string && data.timeframe.size() >= 1 && data.timeframe.size() <= 12 &&
+        data.status is string && (data.status == 'RUNNING' || data.status == 'PAUSED' || data.status == 'STOPPED' || data.status == 'COMPLETED' || data.status == 'ERROR') &&
+        data.totalTrades is int && data.totalTrades >= 0 && data.totalTrades <= 100000 &&
+        data.netPnlUsd is number &&
+        data.winRatePercent is number && data.winRatePercent >= 0 && data.winRatePercent <= 100 &&
+        data.maxDrawdownPercent is number && data.maxDrawdownPercent >= 0 && data.maxDrawdownPercent <= 1000 &&
+        data.summaryNote is string && data.summaryNote.size() <= 500 &&
+        isValidServerTimestamp(data.createdAt) &&
+        isValidServerTimestamp(data.updatedAt);
+    }
+
+    // Non-secret signal bridge for local desktop Playwright Demo companion ("Trade with Exness (Demo)")
+    function isValidBotSignal(data, userId, signalId) {
+      return data.keys().hasAll([
+          'signalId', 'userId', 'strategyName', 'symbol', 'side',
+          'candleTimestampMs', 'suggestedLotSize', 'status', 'source',
+          'createdAtEpochMs', 'createdAt'
+        ]) &&
+        // Strict allowlist ensures no credentials, API keys, passwords, OTPs, or cookies can ever be stored
+        data.keys().hasOnly([
+          'signalId', 'userId', 'strategyName', 'symbol', 'side',
+          'candleTimestampMs', 'suggestedLotSize', 'stopLossPrice', 'takeProfitPrice',
+          'status', 'source', 'createdAtEpochMs', 'createdAt',
+          'statusReason', 'brokerOrderId', 'updatedAt'
+        ]) &&
+        data.userId is string && data.userId == userId &&
+        data.signalId is string && data.signalId == signalId && isValidId(data.signalId) &&
+        data.strategyName is string && data.strategyName.size() >= 1 && data.strategyName.size() <= 80 &&
+        data.symbol is string && data.symbol.size() >= 2 && data.symbol.size() <= 24 &&
+        data.side is string && (data.side == 'BUY' || data.side == 'SELL') &&
+        data.candleTimestampMs is int && data.candleTimestampMs >= 0 &&
+        data.suggestedLotSize is number && data.suggestedLotSize >= 0.01 && data.suggestedLotSize <= 100 &&
+        (!('stopLossPrice' in data) || (data.stopLossPrice is number && data.stopLossPrice >= 0)) &&
+        (!('takeProfitPrice' in data) || (data.takeProfitPrice is number && data.takeProfitPrice >= 0)) &&
+        isValidBotSignalStatus(data.status) &&
+        data.source is string && data.source.size() >= 1 && data.source.size() <= 64 &&
+        data.createdAtEpochMs is int && data.createdAtEpochMs >= 0 &&
+        (!('statusReason' in data) || (data.statusReason is string && data.statusReason.size() <= 300)) &&
+        (!('brokerOrderId' in data) || (data.brokerOrderId is string && data.brokerOrderId.size() <= 120)) &&
+        (!('updatedAt' in data) || isValidServerTimestamp(data.updatedAt)) &&
+        isValidServerTimestamp(data.createdAt);
+    }
+
+    // --- User-Scoped Subcollections ---
+    match /users/{userId} {
+      // Journal entries per trade
+      match /journalEntries/{tradeKey} {
+        allow get: if isOwner(userId) && isValidId(tradeKey);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(tradeKey) &&
+          isValidTradeJournalEntry(incoming(), userId, tradeKey);
+
+        allow update: if isOwner(userId) &&
+          isValidId(tradeKey) &&
+          isValidTradeJournalEntry(incoming(), userId, tradeKey) &&
+          incoming().userId == existing().userId &&
+          incoming().tradeKey == existing().tradeKey &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'symbol', 'direction', 'setupTags', 'disciplineTags', 'rating', 'notes', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(tradeKey);
+      }
+
+      // Closed trade history cloud backups
+      match /tradeHistory/{orderId} {
+        allow get: if isOwner(userId) && isValidId(orderId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(orderId) &&
+          isValidTradeHistoryBackup(incoming(), userId, orderId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(orderId) &&
+          isValidTradeHistoryBackup(incoming(), userId, orderId) &&
+          incoming().userId == existing().userId &&
+          incoming().brokerOrderId == existing().brokerOrderId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'exitPrice', 'realizedPnlUsd', 'closedAtEpochMs', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(orderId);
+      }
+
+      // Synced watchlist favorites document
+      match /preferences/{prefId} {
+        allow get: if isOwner(userId) && prefId == 'watchlist';
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          prefId == 'watchlist' &&
+          isValidWatchlistPreference(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          prefId == 'watchlist' &&
+          isValidWatchlistPreference(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'favoriteSymbols', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && prefId == 'watchlist';
+      }
+
+      // Cloud-synced trading bots
+      match /bots/{botId} {
+        allow get: if isOwner(userId) && isValidId(botId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(botId) &&
+          isValidTradingBotCloud(incoming(), userId, botId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(botId) &&
+          isValidTradingBotCloud(incoming(), userId, botId) &&
+          incoming().userId == existing().userId &&
+          incoming().botId == existing().botId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'description', 'language', 'instrumentsCsv', 'timeframe',
+            'code', 'executionMode', 'lotSize', 'stopLossPoints', 'takeProfitPoints',
+            'requireStopLoss', 'maxOpenTrades', 'maxDailyLossUsd', 'versionNumber', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(botId);
+      }
+
+      // Immutable bot source code version snapshots
+      match /botVersions/{versionId} {
+        allow get: if isOwner(userId) && isValidId(versionId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(versionId) &&
+          isValidBotVersionSnapshot(incoming(), userId, versionId);
+
+        // Version snapshots are immutable — no update allowed
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(versionId);
+      }
+
+      // Bot run & backtest summaries
+      match /botRuns/{runId} {
+        allow get: if isOwner(userId) && isValidId(runId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(runId) &&
+          isValidBotRunSummary(incoming(), userId, runId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(runId) &&
+          isValidBotRunSummary(incoming(), userId, runId) &&
+          incoming().userId == existing().userId &&
+          incoming().runId == existing().runId &&
+          incoming().botId == existing().botId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'botName', 'status', 'totalTrades', 'netPnlUsd',
+            'winRatePercent', 'maxDrawdownPercent', 'summaryNote', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(runId);
+      }
+
+      // Non-secret BUY/SELL signal bridge for local PC Playwright Demo companion
+      match /bot_signals/{signalId} {
+        allow get: if isOwner(userId) && isValidId(signalId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(signalId) &&
+          isValidBotSignal(incoming(), userId, signalId) &&
+          incoming().status == 'PENDING';
+
+        allow update: if isOwner(userId) &&
+          isValidId(signalId) &&
+          isValidBotSignal(incoming(), userId, signalId) &&
+          incoming().userId == existing().userId &&
+          incoming().signalId == existing().signalId &&
+          incoming().symbol == existing().symbol &&
+          incoming().side == existing().side &&
+          incoming().createdAtEpochMs == existing().createdAtEpochMs &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'statusReason', 'brokerOrderId', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(signalId);
+      }
+    }
+  }
+}

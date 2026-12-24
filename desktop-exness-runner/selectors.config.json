@@ -1,0 +1,35 @@
+{
+  "_comment": "TEMPLATE ONLY — No Exness DOM selectors are guessed or pre-filled. Capture real selectors from your own logged-in Exness Demo web terminal using: playwright codegen https://www.exness.com (see README.md). Leave unused fields empty until verified. Auto-trading stays locked OFF until required selectors are populated and verified against a DEMO account.",
+  "selectors": {
+    "demo_badge": "",
+    "demo_badge_expected_text": "DEMO",
+    "real_badge": "",
+    "real_badge_expected_text": "REAL",
+    "symbol_search": "",
+    "symbol_result_template": "",
+    "buy_button": "",
+    "sell_button": "",
+    "lot_input": "",
+    "sl_input": "",
+    "tp_input": "",
+    "confirm_button": "",
+    "open_positions_rows": "",
+    "open_position_symbol_attr_or_selector": "",
+    "confirmation_toast": "",
+    "captcha_or_modal": "",
+    "logged_out_marker": ""
+  },
+  "required_for_verify": [
+    "demo_badge",
+    "real_badge"
+  ],
+  "required_for_trade": [
+    "symbol_search",
+    "buy_button",
+    "sell_button",
+    "lot_input",
+    "confirm_button",
+    "open_positions_rows",
+    "confirmation_toast"
+  ]
+}

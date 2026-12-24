@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Trade with Exness (Demo) — Side Candle Companion</title>
+  <style>
+    :root {
+      --bg: #F4F6FA;
+      --surface: #FFFFFF;
+      --input: #EEF2F7;
+      --line: #E2E8F0;
+      --ink: #0F172A;
+      --muted: #64748B;
+      --navy: #0B192C;
+      --blue: #2563EB;
+      --blue-soft: #EBF2FF;
+      --emerald: #059669;
+      --emerald-soft: #E8F7F1;
+      --coral: #DC2626;
+      --coral-soft: #FEECEE;
+      --amber: #D97706;
+      --amber-soft: #FEF4E2;
+      --radius: 20px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.45;
+    }
+    .topbar {
+      position: sticky; top: 0; z-index: 20;
+      background: var(--surface);
+      border-bottom: 1px solid var(--line);
+      padding: 14px 24px;
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand-icon {
+      width: 38px; height: 38px; border-radius: 12px;
+      background: var(--navy); color: #fff;
+      display: grid; place-items: center; font-weight: 800; font-size: 16px;
+    }
+    .brand h1 { margin: 0; font-size: 16px; font-weight: 800; }
+    .brand p { margin: 0; font-size: 12px; color: var(--muted); }
+    .badges { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 6px 12px; border-radius: 999px;
+      font-size: 12px; font-weight: 700;
+      background: var(--input); color: var(--ink);
+    }
+    .pill.demo { background: var(--blue-soft); color: var(--blue); }
+    .pill.on { background: var(--emerald-soft); color: var(--emerald); }
+    .pill.real, .pill.err { background: var(--coral-soft); color: var(--coral); }
+    .pill.warn { background: var(--amber-soft); color: var(--amber); }
+
+    .container { max-width: 1120px; margin: 0 auto; padding: 20px 20px 48px; }
+    .stop-banner {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 16px 20px;
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      margin-bottom: 16px; flex-wrap: wrap;
+      box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
+    }
+    .btn-stop {
+      background: var(--coral); color: #fff; border: none; border-radius: 999px;
+      padding: 14px 28px; font-size: 15px; font-weight: 800; cursor: pointer;
+      letter-spacing: 0.4px;
+      box-shadow: 0 8px 20px rgba(220, 38, 38, 0.25);
+    }
+    .btn-stop:hover { background: #B91C1C; }
+    .btn {
+      border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+      border-radius: 999px; padding: 10px 18px; font-size: 13px; font-weight: 700;
+      cursor: pointer;
+    }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn.primary { background: var(--navy); color: #fff; border-color: var(--navy); }
+    .btn.emerald { background: var(--emerald); color: #fff; border-color: var(--emerald); }
+    .btn.blue { background: var(--blue); color: #fff; border-color: var(--blue); }
+
+    .banner-status {
+      padding: 12px 16px; border-radius: 14px; font-size: 13px; font-weight: 600;
+      margin-bottom: 16px; border: 1px solid transparent;
+    }
+    .banner-status.info { background: var(--blue-soft); color: #1E40AF; border-color: #BFDBFE; }
+    .banner-status.success { background: var(--emerald-soft); color: #065F46; border-color: #A7F3D0; }
+    .banner-status.warning { background: var(--amber-soft); color: #92400E; border-color: #FDE68A; }
+    .banner-status.error { background: var(--coral-soft); color: #991B1B; border-color: #FECACA; }
+
+    .tabs { display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; }
+    .tab {
+      background: var(--surface); border: 1px solid var(--line); color: var(--muted);
+      border-radius: 999px; padding: 9px 18px; font-size: 13px; font-weight: 700; cursor: pointer;
+    }
+    .tab.active { background: var(--navy); color: #fff; border-color: var(--navy); }
+
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 16px; }
+    .card {
+      background: var(--surface); border: 1px solid var(--line);
+      border-radius: var(--radius); padding: 18px;
+      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.03);
+    }
+    .card h2 { margin: 0 0 8px; font-size: 15px; font-weight: 800; }
+    .card p { margin: 0 0 12px; font-size: 13px; color: var(--muted); }
+    .metric-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); font-weight: 700; }
+    .metric-val { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; margin-top: 4px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+
+    .pair-row {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-top: 10px;
+    }
+    .pair-box {
+      background: var(--input); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px;
+    }
+    .pair-value {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 14px; font-weight: 700; color: var(--ink); word-break: break-all; margin-top: 4px;
+    }
+
+    .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+    label { display: block; font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 4px; }
+    input[type="text"], input[type="number"], select {
+      width: 100%; padding: 10px 12px; border-radius: 12px;
+      border: 1px solid var(--line); background: var(--input); color: var(--ink);
+      font-size: 13px; font-variant-numeric: tabular-nums;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+    th { font-size: 11px; text-transform: uppercase; color: var(--muted); letter-spacing: 0.5px; }
+    .hidden { display: none; }
+    .table-wrap { overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">SC</div>
+      <div>
+        <h1>Trade with Exness (Demo)</h1>
+        <p>Direct Local HTTP / WebSocket · Playwright DEMO Companion</p>
+      </div>
+    </div>
+    <div class="badges">
+      <span id="badge-mode" class="pill warn">ACCOUNT: UNKNOWN</span>
+      <span id="badge-auto" class="pill">AUTO TRADING: OFF</span>
+      <span id="badge-win" class="pill">BROWSER: CLOSED</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="stop-banner">
+      <div>
+        <div style="font-size:15px;font-weight:800;">Emergency Safety Control</div>
+        <div style="font-size:12px;color:var(--muted);">Stops new &amp; queued signals immediately. Leaves existing open trades untouched.</div>
+      </div>
+      <button id="btn-stop" class="btn-stop" onclick="stopAuto()">STOP AUTO TRADING</button>
+    </div>
+
+    <div id="status-banner" class="banner-status info">Connecting to local runner...</div>
+
+    <div class="tabs">
+      <button class="tab active" onclick="showTab('control', this)">Control</button>
+      <button class="tab" onclick="showTab('settings', this)">Settings</button>
+      <button class="tab" onclick="showTab('history', this)">History &amp; Logs</button>
+    </div>
+
+    <section id="tab-control">
+      <div class="grid">
+        <div class="card">
+          <div class="metric-label">Daily Trades</div>
+          <div class="metric-val" id="m-trades">0 / 10</div>
+        </div>
+        <div class="card">
+          <div class="metric-label">Daily Loss Cap</div>
+          <div class="metric-val" id="m-loss">$0.00 / $100.00</div>
+        </div>
+        <div class="card">
+          <div class="metric-label">Open Symbols</div>
+          <div class="metric-val" id="m-open" style="font-size:16px;">None</div>
+        </div>
+        <div class="card">
+          <div class="metric-label">Queued Signals</div>
+          <div class="metric-val" id="m-queued">0</div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:16px;">
+        <h2>1. Exness Demo Browser Controls</h2>
+        <p>Sign in manually inside the visible Chromium window. Auto-trading stays locked OFF until a confirmed <strong>DEMO</strong> badge is verified.</p>
+        <div class="actions">
+          <button class="btn primary" onclick="postAction('/api/sign-in')">Sign In to Exness</button>
+          <button class="btn blue" onclick="postAction('/api/verify-demo')">I Have Signed In — Verify Demo</button>
+          <button id="btn-start" class="btn emerald" onclick="postAction('/api/start-auto')" disabled>Start Auto Trading</button>
+          <button class="btn" onclick="postAction('/api/restore-browser')">Show Browser Window</button>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:16px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+          <div>
+            <h2 style="margin-bottom:2px;">2. Pair Your Side Candle Android App</h2>
+            <p style="margin:0;">Enter this URL and token on your phone's <strong>Exness Demo</strong> screen (same Wi-Fi).</p>
+          </div>
+          <button class="btn" onclick="regenerateToken()">Regenerate Token</button>
+        </div>
+        <div class="pair-row">
+          <div class="pair-box">
+            <div class="metric-label">PC Runner URL</div>
+            <div class="pair-value" id="pair-url">Loading...</div>
+          </div>
+          <div class="pair-box">
+            <div class="metric-label">Pairing Token</div>
+            <div class="pair-value" id="pair-token">Loading...</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Selector Readiness</h2>
+        <p id="selector-status" style="margin-bottom:0;">Checking selectors.config.json...</p>
+      </div>
+    </section>
+
+    <section id="tab-settings" class="hidden">
+      <div class="card">
+        <h2>Limits &amp; Runner Settings</h2>
+        <p>Saved locally to <code>config.json</code>. Zero Exness API keys, passwords, or OTPs are stored.</p>
+        <div class="form-grid">
+          <div>
+            <label>Official Exness Login URL</label>
+            <input id="cfg-url" type="text" />
+          </div>
+          <div>
+            <label>Default Lot Size</label>
+            <input id="cfg-lot" type="number" step="0.01" min="0.01" />
+          </div>
+          <div>
+            <label>Min Lot Size</label>
+            <input id="cfg-min-lot" type="number" step="0.01" min="0.01" />
+          </div>
+          <div>
+            <label>Max Lot Size</label>
+            <input id="cfg-max-lot" type="number" step="0.01" min="0.01" />
+          </div>
+          <div>
+            <label>Max Trades Per Day</label>
+            <input id="cfg-max-trades" type="number" step="1" min="1" />
+          </div>
+          <div>
+            <label>Max Loss Per Day (USD)</label>
+            <input id="cfg-max-loss" type="number" step="1" min="0" />
+          </div>
+          <div>
+            <label>Confirmation Timeout (seconds)</label>
+            <input id="cfg-timeout" type="number" step="1" min="3" max="60" />
+          </div>
+          <div style="grid-column: 1 / -1;">
+            <label>Allowed Symbols (comma-separated)</label>
+            <input id="cfg-symbols" type="text" placeholder="XAUUSD,EURUSD,GBPUSD" />
+          </div>
+        </div>
+        <div style="margin-top:14px;display:flex;align-items:center;gap:8px;">
+          <input id="cfg-one-pos" type="checkbox" checked />
+          <label for="cfg-one-pos" style="margin:0;color:var(--ink);">Allow only one open trade per symbol</label>
+        </div>
+        <div class="actions" style="margin-top:16px;">
+          <button class="btn primary" onclick="saveSettings()">Save Settings</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-history" class="hidden">
+      <div class="card" style="margin-bottom:16px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+          <h2 style="margin:0;">Trade Execution History</h2>
+          <a class="btn primary" style="text-decoration:none;" href="/api/history/export.csv">Export CSV</a>
+        </div>
+        <div class="actions" style="margin-bottom:12px;">
+          <input id="hist-search" type="text" placeholder="Search symbol, strategy, signal ID..." style="max-width:300px;" oninput="loadHistory()" />
+          <select id="hist-status" style="max-width:180px;" onchange="loadHistory()">
+            <option value="ALL">All Statuses</option>
+            <option value="EXECUTED">EXECUTED</option>
+            <option value="REJECTED">REJECTED</option>
+            <option value="UNCERTAIN">UNCERTAIN</option>
+            <option value="SKIPPED">SKIPPED</option>
+            <option value="CANCELLED">CANCELLED</option>
+          </select>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Time (Local)</th>
+                <th>Symbol</th>
+                <th>Side</th>
+                <th>Lot</th>
+                <th>Strategy</th>
+                <th>Status</th>
+                <th>Gate</th>
+                <th>Reason</th>
+              </tr>
+            </thead>
+            <tbody id="history-rows">
+              <tr><td colspan="8" style="color:var(--muted);">No records yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Recent Events</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Time (Local)</th><th>Level</th><th>Event</th><th>Detail</th></tr>
+            </thead>
+            <tbody id="event-rows">
+              <tr><td colspan="4" style="color:var(--muted);">No events logged yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let settingsLoaded = false;
+
+    function showTab(name, btn) {
+      ['control', 'settings', 'history'].forEach(t => {
+        document.getElementById('tab-' + t).classList.toggle('hidden', t !== name);
+      });
+      document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      if (name === 'history') { loadHistory(); loadEvents(); }
+    }
+
+    function applyStatus(s) {
+      const modeEl = document.getElementById('badge-mode');
+      modeEl.textContent = 'ACCOUNT: ' + s.account_mode;
+      modeEl.className = 'pill ' + (s.account_mode === 'DEMO' ? 'demo' : (s.account_mode === 'REAL' ? 'real' : 'warn'));
+
+      const autoEl = document.getElementById('badge-auto');
+      autoEl.textContent = 'AUTO TRADING: ' + (s.auto_trading ? 'ON' : 'OFF');
+      autoEl.className = 'pill ' + (s.auto_trading ? 'on' : '');
+
+      const winEl = document.getElementById('badge-win');
+      winEl.textContent = !s.browser_open ? 'BROWSER: CLOSED' : (s.browser_minimized ? 'BROWSER: MINIMIZED' : 'BROWSER: VISIBLE');
+
+      const banner = document.getElementById('status-banner');
+      banner.textContent = s.banner_message || '';
+      banner.className = 'banner-status ' + (s.banner_level || 'info');
+
+      document.getElementById('m-trades').textContent = s.daily_trades + ' / ' + s.max_trades_per_day;
+      document.getElementById('m-loss').textContent = '$' + Number(s.daily_loss_usd).toFixed(2) + ' / $' + Number(s.max_loss_per_day_usd).toFixed(2);
+      document.getElementById('m-open').textContent = (s.open_symbols && s.open_symbols.length) ? s.open_symbols.join(', ') : 'None';
+      document.getElementById('m-queued').textContent = s.queued_signals;
+
+      const missingCount = (s.missing_verify_selectors || []).length + (s.missing_trade_selectors || []).length;
+      document.getElementById('btn-start').disabled = (s.account_mode !== 'DEMO' || missingCount > 0);
+      document.getElementById('selector-status').textContent = missingCount === 0
+        ? 'All required Exness Demo selectors are configured.'
+        : 'Missing selectors in selectors.config.json (capture with playwright codegen): ' + [...s.missing_verify_selectors, ...s.missing_trade_selectors].join(', ');
+
+      if (!settingsLoaded && s.config) {
+        document.getElementById('cfg-url').value = s.config.exness_login_url || '';
+        document.getElementById('cfg-lot').value = s.config.default_lot_size;
+        document.getElementById('cfg-min-lot').value = s.config.min_lot_size;
+        document.getElementById('cfg-max-lot').value = s.config.max_lot_size;
+        document.getElementById('cfg-max-trades').value = s.config.max_trades_per_day;
+        document.getElementById('cfg-max-loss').value = s.config.max_loss_per_day_usd;
+        document.getElementById('cfg-timeout').value = s.config.confirmation_timeout_seconds;
+        document.getElementById('cfg-symbols').value = (s.config.allowed_symbols || []).join(',');
+        document.getElementById('cfg-one-pos').checked = !!s.config.one_open_position_per_symbol;
+        settingsLoaded = true;
+      }
+    }
+
+    async function loadPairingInfo() {
+      try {
+        const res = await fetch('/api/pairing-info');
+        if (!res.ok) return;
+        const p = await res.json();
+        document.getElementById('pair-url').textContent = p.lan_url;
+        document.getElementById('pair-token').textContent = p.pairing_token;
+      } catch (e) {}
+    }
+
+    async function regenerateToken() {
+      const res = await fetch('/api/pairing-info/regenerate', { method: 'POST' });
+      if (!res.ok) return;
+      const p = await res.json();
+      document.getElementById('pair-url').textContent = p.lan_url;
+      document.getElementById('pair-token').textContent = p.pairing_token;
+    }
+
+    async function refreshStatus() {
+      try {
+        const res = await fetch('/api/status');
+        if (res.ok) applyStatus(await res.json());
+      } catch (e) {}
+    }
+
+    function connectWebSocket() {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${proto}//${location.host}/ws/status`);
+      ws.onmessage = (evt) => {
+        try { applyStatus(JSON.parse(evt.data)); } catch (e) {}
+      };
+      ws.onclose = () => setTimeout(connectWebSocket, 3000);
+    }
+
+    async function postAction(path) {
+      const res = await fetch(path, { method: 'POST' });
+      const data = await res.json();
+      if (data.status) applyStatus(data.status);
+    }
+
+    async function stopAuto() {
+      await postAction('/api/stop-auto');
+    }
+
+    async function saveSettings() {
+      const body = {
+        exness_login_url: document.getElementById('cfg-url').value.trim(),
+        default_lot_size: Number(document.getElementById('cfg-lot').value),
+        min_lot_size: Number(document.getElementById('cfg-min-lot').value),
+        max_lot_size: Number(document.getElementById('cfg-max-lot').value),
+        max_trades_per_day: Number(document.getElementById('cfg-max-trades').value),
+        max_loss_per_day_usd: Number(document.getElementById('cfg-max-loss').value),
+        confirmation_timeout_seconds: Number(document.getElementById('cfg-timeout').value),
+        allowed_symbols: document.getElementById('cfg-symbols').value.split(',').map(s => s.trim().toUpperCase()).filter(Boolean),
+        one_open_position_per_symbol: document.getElementById('cfg-one-pos').checked
+      };
+      const res = await fetch('/api/settings', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+      });
+      const data = await res.json();
+      if (data.status) applyStatus(data.status);
+    }
+
+    async function loadHistory() {
+      const q = encodeURIComponent(document.getElementById('hist-search').value || '');
+      const st = encodeURIComponent(document.getElementById('hist-status').value || 'ALL');
+      const res = await fetch(`/api/history?search=${q}&status=${st}`);
+      const data = await res.json();
+      const tbody = document.getElementById('history-rows');
+      tbody.innerHTML = '';
+      if (!data.items || !data.items.length) {
+        tbody.innerHTML = '<tr><td colspan="8" style="color:var(--muted);">No records found.</td></tr>';
+        return;
+      }
+      data.items.forEach(r => {
+        const tr = document.createElement('tr');
+        [r.timestamp_local, r.symbol, r.side, Number(r.lot_size).toFixed(2), r.strategy_name, r.status, r.gate, r.reason].forEach(val => {
+          const td = document.createElement('td');
+          td.textContent = String(val ?? '');
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      });
+    }
+
+    async function loadEvents() {
+      const res = await fetch('/api/events');
+      const data = await res.json();
+      const tbody = document.getElementById('event-rows');
+      tbody.innerHTML = '';
+      if (!data.items || !data.items.length) {
+        tbody.innerHTML = '<tr><td colspan="4" style="color:var(--muted);">No events logged yet.</td></tr>';
+        return;
+      }
+      data.items.forEach(r => {
+        const tr = document.createElement('tr');
+        [r.timestamp_local, r.level, r.event, r.detail].forEach(val => {
+          const td = document.createElement('td');
+          td.textContent = String(val ?? '');
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      });
+    }
+
+    refreshStatus();
+    loadPairingInfo();
+    connectWebSocket();
+  </script>
+</body>
+</html>

@@ -1,0 +1,352 @@
+openapi: 3.1.1
+
+info:
+  title: Exness Host Discovery API
+  version: 1.0.0
+  description: |
+
+    Resolve the Access Point of a trading account.
+
+    General API rules:
+
+    Host:
+    - all operations in this API are sent to the host shown in the DNS widget in Key Management,
+      not to the account Access Point
+    - use `GET /v1/trading/access-point` to resolve the Access Point of a trading account; use the returned
+      Access Point for the Trader API requests and WebSocket connections of that account
+
+    Authorization:
+    - authentication is request signing with a public API key
+    - signed requests use the `EXN-*` headers documented in the security schemes
+    - `EXN-DATA` contains a base64url-encoded JSON payload with the fields that are signed
+    - `EXN-SIGN` contains the Ed25519 signature of the decoded `EXN-DATA` payload
+    - `EXN-DATA` and `EXN-SIGN` must use base64url without `=` padding
+    - `EXN-SIGN-VERSION` must be `1`
+    - the signed payload must contain:
+      - `api_key`: same value as `EXN-API-KEY`
+      - `idempotency_key`: same value as `EXN-IDEMPOTENCY-KEY`; empty string for signed `GET` requests
+      - `timestamp`: Unix time in milliseconds, same value as `EXN-TIMESTAMP`
+      - `sign_version`: same value as `EXN-SIGN-VERSION`
+      - `method`: uppercase HTTP method, for example `GET`
+      - `path`: request path with query string exactly as sent by the client
+      - `body_hash`: SHA-256 hash of the request body, base64url-encoded without padding
+    - `EXN-SIGN` signs the decoded `EXN-DATA` payload bytes, not the base64url string
+    - for requests without a body, `body_hash` is the SHA-256 hash of the empty string, base64url-encoded without padding
+    - query strings must be signed exactly as transmitted; clients must not reorder or re-encode query parameters after signing
+    - duplicate query parameters are rejected
+    - the timestamp must be close to the server time; clients should generate a fresh signature for every request
+    - the API key must be allowed to access the requested account, source IP, and operation scope
+    - authentication headers are modeled as OpenAPI security schemes, not as ordinary operation parameters
+    - errors use the codes of the public error model; clients should use `code` and `error_message` as the stable contract
+
+    Signed GET example:
+    ```http
+    GET /v1/trading/access-point?account_id=123456789 HTTP/1.1
+    EXN-API-KEY: exnsk-live-example
+    EXN-IDEMPOTENCY-KEY:
+    EXN-TIMESTAMP: 1773656070123
+    EXN-SIGN-VERSION: 1
+    EXN-DATA: <base64url_encoded_payload>
+    EXN-SIGN: <base64url_encoded_signature>
+    ```
+
+    Decoded `EXN-DATA` payload for the signed GET:
+    ```json
+    {
+      "api_key": "exnsk-live-example",
+      "idempotency_key": "",
+      "timestamp": 1773656070123,
+      "sign_version": 1,
+      "method": "GET",
+      "path": "/v1/trading/access-point?account_id=123456789",
+      "body_hash": "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU"
+    }
+    ```
+
+    Date and time:
+    - all date-time values are returned in UTC
+    - ISO 8601 format with explicit offset is used, for example: `2026-03-16T12:54:30+00:00`
+
+security:
+  - ExnApiKeyAuth: []
+    ExnTimestampAuth: []
+    ExnDataAuth: []
+    ExnSignatureAuth: []
+    ExnSignVersionAuth: []
+    ExnIdempotencyKeyAuth: []
+
+servers:
+  - url: /
+
+tags:
+  - name: Host Discovery
+    description: |
+      Resolve the Access Point of a trading account.
+
+      Send these requests to the host shown in the DNS widget in Key Management,
+      not to the account Access Point.
+
+paths:
+  /v1/trading/access-point:
+    get:
+      tags:
+        - Host Discovery
+      summary: Get Access Point
+      description: |
+        Returns the Access Point URL of a trading account. Use it for the Trader API requests and
+        WebSocket connections of this account.
+
+        :::info Use the host from the DNS widget
+        Send this request to the **host shown in the DNS widget** in Key Management,
+        **not** to the account Access Point.
+        :::
+
+        Requires the **Trading Full Access** or **Trading Read-only** scope. `account_id` must be a
+        trading account that the API key is allowed to access.
+
+        Sign the request as `GET`: include the complete path and query in the signed `path`, exactly as
+        sent. `EXN-IDEMPOTENCY-KEY` is required and its value must be empty.
+
+        The request is rate limited. Resolve the Access Point once and cache it in your application
+        instead of calling this operation before every request.
+
+        Errors use the codes from [Trading Error Codes](/trading/guides/troubleshooting#trading-error-codes).
+      operationId: getTradingAccessPoint
+      parameters:
+        - $ref: "#/components/parameters/AccountIdQuery"
+      responses:
+        "200":
+          description: The Access Point is resolved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessPointResponse"
+        "400":
+          $ref: "#/components/responses/GetTradingAccessPointBadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+components:
+  securitySchemes:
+    ExnApiKeyAuth:
+      type: apiKey
+      in: header
+      name: EXN-API-KEY
+      description: |
+        Public API key identifier used by signed requests.
+
+        This value must match the `api_key` field inside the signed `EXN-DATA` payload.
+        Unknown, expired, or mismatched API keys are returned as `AUTH_INVALID_API_KEY`.
+
+    ExnTimestampAuth:
+      type: apiKey
+      in: header
+      name: EXN-TIMESTAMP
+      description: |
+        Unix timestamp in milliseconds used by signed requests.
+
+        This value must match the `timestamp` field inside the signed `EXN-DATA` payload.
+        Clients should generate a fresh timestamp and signature for every request.
+        Requests outside the accepted server time window are rejected.
+
+    ExnDataAuth:
+      type: apiKey
+      in: header
+      name: EXN-DATA
+      description: |
+        Base64url-encoded signed data payload, without `=` padding.
+
+        The decoded payload is a JSON object with the following fields:
+        - `api_key`: same value as `EXN-API-KEY`
+        - `idempotency_key`: same value as `EXN-IDEMPOTENCY-KEY`; empty string for signed `GET` requests
+        - `timestamp`: same value as `EXN-TIMESTAMP`
+        - `sign_version`: same value as `EXN-SIGN-VERSION`
+        - `method`: uppercase HTTP method, for example `GET`
+        - `path`: request path with query string exactly as sent by the client
+        - `body_hash`: SHA-256 hash of the request body, base64url-encoded without padding
+
+        Example decoded payload:
+        ```json
+        {
+          "api_key": "exnsk-live-example",
+          "idempotency_key": "",
+          "timestamp": 1773656070123,
+          "sign_version": 1,
+          "method": "GET",
+          "path": "/v1/trading/access-point?account_id=123456789",
+          "body_hash": "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU"
+        }
+        ```
+
+    ExnSignatureAuth:
+      type: apiKey
+      in: header
+      name: EXN-SIGN
+      description: |
+        Ed25519 signature for the decoded `EXN-DATA` payload, encoded as base64url without `=` padding.
+
+        Invalid signatures are returned as `AUTH_INVALID_SIGNATURE`.
+
+    ExnSignVersionAuth:
+      type: apiKey
+      in: header
+      name: EXN-SIGN-VERSION
+      description: |
+        Signature protocol version.
+
+        The only supported value is `1`. This value must match the `sign_version` field inside `EXN-DATA`.
+
+    ExnIdempotencyKeyAuth:
+      type: apiKey
+      in: header
+      name: EXN-IDEMPOTENCY-KEY
+      description: |
+        Idempotency and correlation key for signed requests.
+
+        For mutating requests, this header is required and must contain a 5..128 character key.
+        For signed `GET` requests, this header is still required by the signature protocol,
+        but its value must be empty.
+        This value must match the `idempotency_key` field inside `EXN-DATA`.
+
+        Allowed characters for non-empty keys are `A-Z`, `a-z`, `0-9`, `.`, `_`, `-`, `~`.
+
+  parameters:
+    AccountIdQuery:
+      name: account_id
+      in: query
+      required: true
+      description: Trading account number (associated with API key)
+      schema:
+        $ref: "#/components/schemas/UInt64String"
+
+  responses:
+    GetTradingAccessPointBadRequest:
+      description: |
+        Bad Request.
+
+        `REQUEST_INVALID_PARAMETERS` is returned when a signing header is missing, the signed data
+        does not match the request, or `account_id` is missing, repeated or malformed.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponseWithDescription"
+
+    Unauthorized:
+      description: |
+        Authentication failed.
+
+        Possible errors include:
+        - `AUTH_INVALID_API_KEY`: the API key does not exist, is revoked or expired, the account is
+          not available to the API key, the request comes from an IP address that the API key does not
+          allow, or the request has no authentication headers
+        - `AUTH_INVALID_SIGNATURE`: the signature is invalid, the timestamp is outside the allowed
+          window, or the signed path differs from the transmitted path
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponseWithDescription"
+
+    Forbidden:
+      description: The API key is not allowed to perform this operation.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponseWithDescription"
+
+    TooManyRequests:
+      description: Endpoint rate limit exceeded.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponseWithDescription"
+
+    InternalServerError:
+      description: |
+        Internal Server Error.
+
+        The `description` ends with the hint to retry later or contact Support.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponseWithDescription"
+
+    ServiceUnavailable:
+      description: |
+        Service temporarily unavailable.
+
+        This error can be returned before the API key is checked.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponseWithDescription"
+  schemas:
+    UInt64String:
+      type: string
+      description: |
+        Unsigned 64-bit integer value serialized as a decimal string.
+        The value must contain from 1 to 20 decimal digits and must not include a sign or separators.
+      minLength: 1
+      maxLength: 20
+      pattern: '^[0-9]{1,20}$'
+      example: "152706877"
+
+    AccessPointResponse:
+      type: object
+      description: The Access Point of a trading account.
+      required:
+        - access_point
+        - account_id
+      properties:
+        access_point:
+          type: string
+          format: uri
+          description: Access Point URL of the account.
+          example: https://access-point.example
+        account_id:
+          $ref: "#/components/schemas/UInt64String"
+
+    ErrorResponseWithDescription:
+      type: object
+      description: |
+        Error response with a numeric `code`, an `error_message` and a `description`.
+        The codes are the codes of [Trading Error Codes](/trading/guides/troubleshooting#trading-error-codes).
+
+        Codes used by the operations of this API:
+        - 2: SYSTEM_TEMPORARY_UNAVAILABLE
+        - 3: SYSTEM_INTERNAL_ERROR
+        - 1000: AUTH_INVALID_API_KEY
+        - 1001: AUTH_INVALID_SIGNATURE
+        - 1002: AUTH_PERMISSION_DENIED
+        - 3001: REQUEST_INVALID_PARAMETERS
+        - 3015: REQUEST_RATE_LIMIT
+      required:
+        - code
+        - error_message
+      properties:
+        code:
+          type: integer
+          format: int32
+          description: Error code. Matches `error_message`.
+          enum: [2, 3, 1000, 1001, 1002, 3001, 3015]
+        error_message:
+          type: string
+          description: Error name. Matches `code`.
+          enum:
+            - SYSTEM_TEMPORARY_UNAVAILABLE
+            - SYSTEM_INTERNAL_ERROR
+            - AUTH_INVALID_API_KEY
+            - AUTH_INVALID_SIGNATURE
+            - AUTH_PERMISSION_DENIED
+            - REQUEST_INVALID_PARAMETERS
+            - REQUEST_RATE_LIMIT
+        description:
+          type: string
+          description: Short text that explains the error. The text can change; do not parse it.

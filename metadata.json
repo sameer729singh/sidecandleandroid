@@ -1,0 +1,6 @@
+{
+  "name": "Side Candle",
+  "description": "Screen-based Android trading assistant that monitors your installed TradingView app and automates risk-controlled DEMO trading on Exness Trade or MetaTrader 5.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

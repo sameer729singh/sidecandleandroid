@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Side Candle Native Chart</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%;
+    background: #06090F; color: #E2E8F0;
+    font-family: -apple-system, BlinkMacSystemFont, "Roboto", monospace;
+    overflow: hidden; user-select: none; -webkit-user-select: none;
+  }
+  #root { display: flex; flex-direction: column; width: 100%; height: 100%; position: relative; }
+  #main-pane { flex: 1 1 auto; position: relative; width: 100%; min-height: 180px; }
+  #osc-pane {
+    height: 110px; position: relative; width: 100%;
+    border-top: 1px solid #1E293B; display: none;
+  }
+  #osc-title {
+    position: absolute; top: 4px; left: 8px; z-index: 12;
+    font-size: 10px; font-weight: 700; color: #94A3B8;
+    background: rgba(6, 9, 15, 0.72); padding: 2px 6px; border-radius: 4px;
+    pointer-events: none;
+  }
+  #legend {
+    position: absolute; top: 6px; left: 8px; right: 64px; z-index: 20;
+    pointer-events: none; display: flex; flex-direction: column; gap: 3px;
+  }
+  .legend-row {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    font-size: 11px; line-height: 1.25;
+    background: rgba(6, 9, 15, 0.72);
+    padding: 3px 7px; border-radius: 6px; width: fit-content; max-width: 100%;
+  }
+  .sym { font-weight: 700; color: #F8FAFC; letter-spacing: 0.3px; }
+  .ohlc { color: #CBD5E1; font-variant-numeric: tabular-nums; }
+  .up { color: #00E676; }
+  .down { color: #FF5370; }
+  .ema9 { color: #38BDF8; }
+  .ema21 { color: #F59E0B; }
+  .ema50 { color: #A78BFA; }
+  .ema200 { color: #F43F5E; }
+  .rsi-lbl { color: #2DD4BF; }
+  #fallback-canvas {
+    position: absolute; inset: 0; width: 100%; height: 100%; display: none;
+  }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js" onerror="window.__lwcPrimaryFailed=true"></script>
+<script>
+  if (window.__lwcPrimaryFailed || typeof LightweightCharts === 'undefined') {
+    var s = document.createElement('script');
+    s.src = 'https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js';
+    s.onload = function () { if (window.__lastPayload) window.renderChartData(window.__lastPayload); };
+    document.head.appendChild(s);
+  }
+</script>
+</head>
+<body>
+<div id="root">
+  <div id="main-pane">
+    <div id="legend">
+      <div class="legend-row">
+        <span id="lg-sym" class="sym">--</span>
+        <span id="lg-ohlc" class="ohlc">Waiting for live market candles...</span>
+      </div>
+      <div id="lg-ind-row" class="legend-row" style="display:none;">
+        <span id="lg-ema9" class="ema9"></span>
+        <span id="lg-ema21" class="ema21"></span>
+        <span id="lg-ema50" class="ema50"></span>
+        <span id="lg-ema200" class="ema200"></span>
+        <span id="lg-rsi" class="rsi-lbl"></span>
+      </div>
+    </div>
+    <canvas id="fallback-canvas"></canvas>
+  </div>
+  <div id="osc-pane">
+    <div id="osc-title">RSI (14)</div>
+  </div>
+</div>
+
+<script>
+(function () {
+  let mainChart = null;
+  let oscChart = null;
+  let mainSeries = null;
+  let mainSeriesType = null;
+  let overlaySeries = {};
+  let oscSeries = {};
+  let activeOscType = null;
+  let priceLines = [];
+  let latestPayload = null;
+  let syncingRange = false;
+
+  const mainEl = document.getElementById('main-pane');
+  const oscEl = document.getElementById('osc-pane');
+  const oscTitleEl = document.getElementById('osc-title');
+  const fallbackCanvas = document.getElementById('fallback-canvas');
+
+  const lgSym = document.getElementById('lg-sym');
+  const lgOhlc = document.getElementById('lg-ohlc');
+  const lgIndRow = document.getElementById('lg-ind-row');
+  const lgEma9 = document.getElementById('lg-ema9');
+  const lgEma21 = document.getElementById('lg-ema21');
+  const lgEma50 = document.getElementById('lg-ema50');
+  const lgEma200 = document.getElementById('lg-ema200');
+  const lgRsi = document.getElementById('lg-rsi');
+
+  function fmt(v, prec) {
+    if (typeof v !== 'number' || !isFinite(v)) return '--';
+    return v.toFixed(Math.max(0, Math.min(5, prec || 2)));
+  }
+
+  function updateLegendFromValues(payload, bar, ema9v, ema21v, ema50v, ema200v, rsiv) {
+    const prec = payload.precision || 2;
+    lgSym.textContent = (payload.symbol || '--') + ' • ' + (payload.timeframe || '');
+    if (bar) {
+      const bull = bar.close >= bar.open;
+      lgOhlc.className = 'ohlc ' + (bull ? 'up' : 'down');
+      const volText = typeof bar.volume === 'number' && bar.volume > 0 ? ('  V:' + bar.volume.toFixed(0)) : '';
+      lgOhlc.textContent = 'O:' + fmt(bar.open, prec) + '  H:' + fmt(bar.high, prec) +
+        '  L:' + fmt(bar.low, prec) + '  C:' + fmt(bar.close, prec) + volText;
+    } else {
+      lgOhlc.className = 'ohlc';
+      lgOhlc.textContent = 'No candles loaded';
+    }
+    lgEma9.textContent = typeof ema9v === 'number' ? ('EMA9 ' + fmt(ema9v, prec)) : '';
+    lgEma21.textContent = typeof ema21v === 'number' ? ('EMA21 ' + fmt(ema21v, prec)) : '';
+    lgEma50.textContent = typeof ema50v === 'number' ? ('EMA50 ' + fmt(ema50v, prec)) : '';
+    lgEma200.textContent = typeof ema200v === 'number' ? ('EMA200 ' + fmt(ema200v, prec)) : '';
+    lgRsi.textContent = typeof rsiv === 'number' ? ('RSI ' + rsiv.toFixed(1)) : '';
+    const hasInd = lgEma9.textContent || lgEma21.textContent || lgEma50.textContent || lgEma200.textContent || lgRsi.textContent;
+    lgIndRow.style.display = hasInd ? 'flex' : 'none';
+  }
+
+  function lastVal(arr) {
+    return (Array.isArray(arr) && arr.length > 0) ? arr[arr.length - 1].value : null;
+  }
+
+  function findValAtTime(arr, time) {
+    if (!Array.isArray(arr) || arr.length === 0) return null;
+    for (let i = arr.length - 1; i >= 0; i--) {
+      if (arr[i].time === time) return arr[i].value;
+      if (arr[i].time < time) break;
+    }
+    return null;
+  }
+
+  function ensureCharts(showOsc) {
+    if (typeof LightweightCharts === 'undefined') return false;
+    fallbackCanvas.style.display = 'none';
+
+    if (!mainChart) {
+      mainChart = LightweightCharts.createChart(mainEl, {
+        layout: {
+          background: { type: 'solid', color: '#06090F' },
+          textColor: '#94A3B8',
+          fontSize: 11
+        },
+        grid: {
+          vertLines: { color: '#111827' },
+          horzLines: { color: '#111827' }
+        },
+        crosshair: {
+          mode: LightweightCharts.CrosshairMode.Normal,
+          vertLine: { color: '#38BDF8', width: 1, style: 2, labelBackgroundColor: '#0F172A' },
+          horzLine: { color: '#38BDF8', width: 1, style: 2, labelBackgroundColor: '#0F172A' }
+        },
+        rightPriceScale: {
+          borderColor: '#1E293B',
+          scaleMargins: { top: 0.14, bottom: 0.08 }
+        },
+        timeScale: {
+          borderColor: '#1E293B',
+          timeVisible: true,
+          secondsVisible: false,
+          rightOffset: 6
+        },
+        handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+        handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true }
+      });
+
+      mainChart.subscribeCrosshairMove(function (param) {
+        if (!latestPayload) return;
+        const candles = latestPayload.candles || [];
+        if (!param || !param.time) {
+          const last = candles.length ? candles[candles.length - 1] : null;
+          updateLegendFromValues(
+            latestPayload, last,
+            lastVal(latestPayload.ema9), lastVal(latestPayload.ema21),
+            lastVal(latestPayload.ema50), lastVal(latestPayload.ema200),
+            lastVal(latestPayload.rsi)
+          );
+          return;
+        }
+        const t = param.time;
+        let bar = null;
+        for (let i = candles.length - 1; i >= 0; i--) {
+          if (candles[i].time === t) { bar = candles[i]; break; }
+        }
+        if (!bar && candles.length) bar = candles[candles.length - 1];
+        updateLegendFromValues(
+          latestPayload, bar,
+          findValAtTime(latestPayload.ema9, t),
+          findValAtTime(latestPayload.ema21, t),
+          findValAtTime(latestPayload.ema50, t),
+          findValAtTime(latestPayload.ema200, t),
+          findValAtTime(latestPayload.rsi, t)
+        );
+      });
+    }
+
+    const prevOscDisplay = oscEl.style.display;
+    const nextOscDisplay = showOsc ? 'block' : 'none';
+    oscEl.style.display = nextOscDisplay;
+    if (showOsc && !oscChart) {
+      oscChart = LightweightCharts.createChart(oscEl, {
+        layout: {
+          background: { type: 'solid', color: '#06090F' },
+          textColor: '#94A3B8',
+          fontSize: 10
+        },
+        grid: {
+          vertLines: { color: '#0F172A' },
+          horzLines: { color: '#0F172A' }
+        },
+        rightPriceScale: { borderColor: '#1E293B', scaleMargins: { top: 0.12, bottom: 0.12 } },
+        timeScale: { borderColor: '#1E293B', visible: false },
+        handleScroll: false,
+        handleScale: false
+      });
+
+      mainChart.timeScale().subscribeVisibleLogicalRangeChange(function (range) {
+        if (!syncingRange && oscChart && range) {
+          syncingRange = true;
+          try { oscChart.timeScale().setVisibleLogicalRange(range); } catch (e) {}
+          syncingRange = false;
+        }
+      });
+    }
+
+    resizeCharts();
+    if (prevOscDisplay !== nextOscDisplay && typeof requestAnimationFrame !== 'undefined') {
+      requestAnimationFrame(resizeCharts);
+    }
+    return true;
+  }
+
+  function resizeCharts() {
+    if (mainChart) {
+      const r = mainEl.getBoundingClientRect();
+      if (r.width > 10 && r.height > 10) mainChart.resize(Math.floor(r.width), Math.floor(r.height));
+    }
+    if (oscChart && oscEl.style.display !== 'none') {
+      const r = oscEl.getBoundingClientRect();
+      if (r.width > 10 && r.height > 10) oscChart.resize(Math.floor(r.width), Math.floor(r.height));
+    }
+  }
+
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(resizeCharts).observe(document.getElementById('root'));
+  }
+  window.addEventListener('resize', resizeCharts);
+
+  function clearPriceLines() {
+    if (!mainSeries) { priceLines = []; return; }
+    for (let i = 0; i < priceLines.length; i++) {
+      try { mainSeries.removePriceLine(priceLines[i]); } catch (e) {}
+    }
+    priceLines = [];
+  }
+
+  function setLineOverlay(key, points, color, width, style) {
+    if (!Array.isArray(points) || points.length === 0) {
+      if (overlaySeries[key]) {
+        try { mainChart.removeSeries(overlaySeries[key]); } catch (e) {}
+        delete overlaySeries[key];
+      }
+      return;
+    }
+    if (!overlaySeries[key]) {
+      overlaySeries[key] = mainChart.addLineSeries({
+        color: color,
+        lineWidth: width || 1.5,
+        lineStyle: style || 0,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: false
+      });
+    }
+    overlaySeries[key].setData(points);
+  }
+
+  function clearOscSeries() {
+    if (!oscChart) return;
+    Object.keys(oscSeries).forEach(function (k) {
+      try { oscChart.removeSeries(oscSeries[k]); } catch (e) {}
+    });
+    oscSeries = {};
+    activeOscType = null;
+  }
+
+  function renderFallbackCanvas(payload) {
+    fallbackCanvas.style.display = 'block';
+    const dpr = window.devicePixelRatio || 1;
+    const rect = mainEl.getBoundingClientRect();
+    fallbackCanvas.width = Math.max(100, rect.width * dpr);
+    fallbackCanvas.height = Math.max(100, rect.height * dpr);
+    const ctx = fallbackCanvas.getContext('2d');
+    ctx.scale(dpr, dpr);
+    ctx.fillStyle = '#06090F';
+    ctx.fillRect(0, 0, rect.width, rect.height);
+    const candles = (payload.candles || []).slice(-70);
+    if (!candles.length) return;
+
+    let minP = Infinity, maxP = -Infinity;
+    candles.forEach(function (c) {
+      if (c.low < minP) minP = c.low;
+      if (c.high > maxP) maxP = c.high;
+    });
+    const pad = (maxP - minP) * 0.1 || 1;
+    minP -= pad; maxP += pad;
+    const w = rect.width - 54;
+    const h = rect.height - 46;
+    const topOff = 38;
+    const step = w / Math.max(1, candles.length);
+
+    function yOf(price) { return topOff + h - ((price - minP) / (maxP - minP)) * h; }
+
+    candles.forEach(function (c, i) {
+      const x = 6 + i * step + step * 0.5;
+      const bull = c.close >= c.open;
+      ctx.strokeStyle = bull ? '#00E676' : '#FF5370';
+      ctx.fillStyle = bull ? '#00E676' : '#FF5370';
+      ctx.beginPath();
+      ctx.moveTo(x, yOf(c.high));
+      ctx.lineTo(x, yOf(c.low));
+      ctx.stroke();
+      const bodyTop = yOf(Math.max(c.open, c.close));
+      const bodyBot = yOf(Math.min(c.open, c.close));
+      ctx.fillRect(x - step * 0.3, bodyTop, Math.max(2, step * 0.6), Math.max(1.5, bodyBot - bodyTop));
+    });
+  }
+
+  window.fitChartContent = function () {
+    if (mainChart) {
+      mainChart.timeScale().fitContent();
+      mainChart.priceScale('right').applyOptions({ autoScale: true });
+    }
+  };
+
+  window.renderChartData = function (payload) {
+    if (!payload) return;
+    window.__lastPayload = payload;
+    latestPayload = payload;
+    const candles = Array.isArray(payload.candles) ? payload.candles : [];
+    const lastBar = candles.length ? candles[candles.length - 1] : null;
+    updateLegendFromValues(
+      payload, lastBar,
+      lastVal(payload.ema9), lastVal(payload.ema21),
+      lastVal(payload.ema50), lastVal(payload.ema200),
+      lastVal(payload.rsi)
+    );
+
+    const hasRsi = Array.isArray(payload.rsi) && payload.rsi.length > 0;
+    const hasMacd = Array.isArray(payload.macd) && payload.macd.length > 0;
+    const hasAtr = Array.isArray(payload.atr) && payload.atr.length > 0;
+    const showOsc = hasRsi || hasMacd || hasAtr;
+
+    if (!ensureCharts(showOsc)) {
+      renderFallbackCanvas(payload);
+      return;
+    }
+
+    const desiredStyle = payload.chartStyle || 'CANDLESTICK';
+    const prec = payload.precision || 2;
+    const minMove = Math.pow(10, -prec);
+
+    if (mainSeriesType !== desiredStyle || !mainSeries) {
+      clearPriceLines();
+      if (mainSeries) {
+        try { mainChart.removeSeries(mainSeries); } catch (e) {}
+        mainSeries = null;
+      }
+      if (desiredStyle === 'LINE') {
+        mainSeries = mainChart.addLineSeries({
+          color: '#38BDF8', lineWidth: 2,
+          priceFormat: { type: 'price', precision: prec, minMove: minMove }
+        });
+      } else if (desiredStyle === 'AREA') {
+        mainSeries = mainChart.addAreaSeries({
+          topColor: 'rgba(56, 189, 248, 0.35)',
+          bottomColor: 'rgba(56, 189, 248, 0.02)',
+          lineColor: '#38BDF8', lineWidth: 2,
+          priceFormat: { type: 'price', precision: prec, minMove: minMove }
+        });
+      } else {
+        mainSeries = mainChart.addCandlestickSeries({
+          upColor: '#00E676', downColor: '#FF5370',
+          borderUpColor: '#00E676', borderDownColor: '#FF5370',
+          wickUpColor: '#00E676', wickDownColor: '#FF5370',
+          priceFormat: { type: 'price', precision: prec, minMove: minMove }
+        });
+      }
+      mainSeriesType = desiredStyle;
+    } else {
+      mainSeries.applyOptions({
+        priceFormat: { type: 'price', precision: prec, minMove: minMove }
+      });
+    }
+
+    if (candles.length === 0) {
+      try { mainSeries.setData([]); } catch (e) {}
+      try { mainSeries.setMarkers([]); } catch (e) {}
+      clearPriceLines();
+      clearOscSeries();
+      return;
+    }
+
+    if (desiredStyle === 'CANDLESTICK') {
+      mainSeries.setData(candles.map(function (c) {
+        return { time: c.time, open: c.open, high: c.high, low: c.low, close: c.close };
+      }));
+    } else {
+      mainSeries.setData(candles.map(function (c) {
+        return { time: c.time, value: c.close };
+      }));
+    }
+
+    // Overlays
+    setLineOverlay('ema9', payload.ema9, '#38BDF8', 1.5, 0);
+    setLineOverlay('ema21', payload.ema21, '#F59E0B', 1.5, 0);
+    setLineOverlay('ema50', payload.ema50, '#A78BFA', 1.5, 0);
+    setLineOverlay('ema200', payload.ema200, '#F43F5E', 2, 0);
+    setLineOverlay('sma', payload.sma, '#2DD4BF', 1.5, 2);
+    setLineOverlay('vwap', payload.vwap, '#E879F9', 1.5, 2);
+    setLineOverlay('bbUpper', payload.bbUpper, 'rgba(148,163,184,0.6)', 1, 2);
+    setLineOverlay('bbLower', payload.bbLower, 'rgba(148,163,184,0.6)', 1, 2);
+
+    // Price lines: PDH, PDL, Auto S&R, User Drawings (including Fib levels), and Live Open Positions
+    clearPriceLines();
+    if (typeof payload.pdh === 'number') {
+      priceLines.push(mainSeries.createPriceLine({
+        price: payload.pdh, color: '#00E676', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'PDH'
+      }));
+    }
+    if (typeof payload.pdl === 'number') {
+      priceLines.push(mainSeries.createPriceLine({
+        price: payload.pdl, color: '#FF5370', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'PDL'
+      }));
+    }
+    if (Array.isArray(payload.srLevels)) {
+      payload.srLevels.forEach(function (lv) {
+        priceLines.push(mainSeries.createPriceLine({
+          price: lv.price,
+          color: lv.isResistance ? 'rgba(255,83,112,0.75)' : 'rgba(0,230,118,0.75)',
+          lineWidth: 1, lineStyle: 3, axisLabelVisible: true, title: lv.label || (lv.isResistance ? 'R' : 'S')
+        }));
+      });
+    }
+    if (Array.isArray(payload.drawings)) {
+      payload.drawings.forEach(function (d) {
+        const ls = typeof d.lineStyle === 'number' ? d.lineStyle : 0;
+        priceLines.push(mainSeries.createPriceLine({
+          price: d.startPrice,
+          color: d.color || '#38BDF8',
+          lineWidth: ls === 2 ? 1 : 1.5, lineStyle: ls, axisLabelVisible: true, title: d.label || 'Level'
+        }));
+        if (typeof d.endPrice === 'number' && d.endPrice > 0) {
+          priceLines.push(mainSeries.createPriceLine({
+            price: d.endPrice,
+            color: d.color || '#38BDF8',
+            lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: (d.label || 'Zone') + ' End'
+          }));
+        }
+      });
+    }
+    if (Array.isArray(payload.positions)) {
+      payload.positions.forEach(function (pos) {
+        const isBuy = String(pos.direction || '').toUpperCase() === 'BUY';
+        const pnlVal = typeof pos.pnl === 'number' ? pos.pnl : 0;
+        const pnlStr = (pnlVal >= 0 ? '+' : '') + '$' + pnlVal.toFixed(2);
+        priceLines.push(mainSeries.createPriceLine({
+          price: pos.entryPrice,
+          color: isBuy ? '#00E676' : '#FF5370',
+          lineWidth: 2, lineStyle: 0, axisLabelVisible: true,
+          title: (isBuy ? 'BUY ' : 'SELL ') + pos.lotSize + ' (' + pnlStr + ')'
+        }));
+        if (typeof pos.stopLoss === 'number' && pos.stopLoss > 0) {
+          priceLines.push(mainSeries.createPriceLine({
+            price: pos.stopLoss, color: '#FF5370', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'SL'
+          }));
+        }
+        if (typeof pos.takeProfit === 'number' && pos.takeProfit > 0) {
+          priceLines.push(mainSeries.createPriceLine({
+            price: pos.takeProfit, color: '#00E676', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'TP'
+          }));
+        }
+      });
+    }
+
+    // Signal & Execution Markers
+    if (Array.isArray(payload.markers) && payload.markers.length > 0) {
+      const sorted = payload.markers.slice().sort(function (a, b) { return a.time - b.time; });
+      mainSeries.setMarkers(sorted.map(function (m) {
+        const dir = String(m.direction || '').toUpperCase();
+        if (dir === 'BUY') {
+          return { time: m.time, position: 'belowBar', color: '#00E676', shape: 'arrowUp', text: m.label || 'BUY' };
+        } else if (dir === 'SELL') {
+          return { time: m.time, position: 'aboveBar', color: '#FF5370', shape: 'arrowDown', text: m.label || 'SELL' };
+        }
+        return { time: m.time, position: 'aboveBar', color: '#F59E0B', shape: 'circle', text: m.label || 'CLOSED' };
+      }));
+    } else {
+      mainSeries.setMarkers([]);
+    }
+
+    // Synchronized Lower Oscillator Pane (updated in-place to avoid flicker)
+    if (showOsc && oscChart) {
+      const nextOscType = hasRsi ? 'RSI' : (hasMacd ? 'MACD' : 'ATR');
+      if (activeOscType !== nextOscType) {
+        clearOscSeries();
+        activeOscType = nextOscType;
+      }
+      if (nextOscType === 'RSI') {
+        oscTitleEl.textContent = 'RSI (' + (payload.rsiPeriod || 14) + ')';
+        if (!oscSeries.rsi) {
+          const s = oscChart.addLineSeries({ color: '#2DD4BF', lineWidth: 1.5, priceLineVisible: false });
+          s.createPriceLine({ price: 70, color: 'rgba(255,83,112,0.55)', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: '70' });
+          s.createPriceLine({ price: 30, color: 'rgba(0,230,118,0.55)', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: '30' });
+          oscSeries.rsi = s;
+        }
+        oscSeries.rsi.setData(payload.rsi);
+      } else if (nextOscType === 'MACD') {
+        oscTitleEl.textContent = 'MACD (12, 26, 9)';
+        if (!oscSeries.hist) {
+          oscSeries.hist = oscChart.addHistogramSeries({ priceLineVisible: false });
+          oscSeries.line = oscChart.addLineSeries({ color: '#38BDF8', lineWidth: 1.5, priceLineVisible: false });
+          oscSeries.sig = oscChart.addLineSeries({ color: '#F59E0B', lineWidth: 1.2, priceLineVisible: false });
+        }
+        oscSeries.hist.setData(payload.macd.map(function (m) {
+          return { time: m.time, value: m.histogram, color: m.histogram >= 0 ? 'rgba(0,230,118,0.55)' : 'rgba(255,83,112,0.55)' };
+        }));
+        oscSeries.line.setData(payload.macd.map(function (m) { return { time: m.time, value: m.macd }; }));
+        oscSeries.sig.setData(payload.macd.map(function (m) { return { time: m.time, value: m.signal }; }));
+      } else if (nextOscType === 'ATR') {
+        oscTitleEl.textContent = 'ATR (' + (payload.atrPeriod || 14) + ')';
+        if (!oscSeries.atr) {
+          oscSeries.atr = oscChart.addLineSeries({ color: '#F59E0B', lineWidth: 1.5, priceLineVisible: false });
+        }
+        oscSeries.atr.setData(payload.atr);
+      }
+      const visRange = mainChart.timeScale().getVisibleLogicalRange();
+      if (visRange) {
+        try { oscChart.timeScale().setVisibleLogicalRange(visRange); } catch (e) {}
+      }
+    }
+  };
+})();
+</script>
+</body>
+</html>

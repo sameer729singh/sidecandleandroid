@@ -1,0 +1,17 @@
+{
+  "exness_login_url": "https://www.exness.com",
+  "host": "0.0.0.0",
+  "port": 8787,
+  "pairing_token": "",
+  "default_lot_size": 0.01,
+  "min_lot_size": 0.01,
+  "max_lot_size": 0.50,
+  "max_trades_per_day": 10,
+  "max_loss_per_day_usd": 100.0,
+  "allowed_symbols": ["XAUUSD", "EURUSD", "GBPUSD", "USDJPY", "BTCUSD"],
+  "default_stop_loss_distance": 0.0,
+  "default_take_profit_distance": 0.0,
+  "one_open_position_per_symbol": true,
+  "confirmation_timeout_seconds": 12,
+  "sqlite_path": "data/runner_audit.db"
+}
