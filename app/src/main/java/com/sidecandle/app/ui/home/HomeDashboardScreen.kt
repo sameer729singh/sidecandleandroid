@@ -132,7 +132,7 @@ fun HomeDashboardScreen(
 
     val todayPnl = remember(exnessState?.dealsHistory, state.brokerAccount.floatingPnlUsd, state.closedBrokerPositions) {
         if (exnessTradingRepository != null && exnessMode.isConnected) {
-            exnessTradingRepository.computeTodayDealsPnl() + (exnessState?.accountState?.unrealizedPnlDouble ?: 0.0)
+            exnessTradingRepository.computeTodayDealsPnl() + state.brokerAccount.floatingPnlUsd
         } else {
             0.0
         }

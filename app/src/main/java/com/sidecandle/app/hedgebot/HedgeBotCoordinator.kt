@@ -82,7 +82,7 @@ class HedgeBotCoordinator(
         // Keep activeBasket, chartOverlay, and Auto-Detect Manual Leg 1 synced with open Room positions
         scope.launch {
             combine(
-                repository.openBrokerPositionsFlow,
+                orchestrator.liveOpenPositions,
                 store.configFlow,
                 store.presetsFlow
             ) { openPositions, cfg, presets ->

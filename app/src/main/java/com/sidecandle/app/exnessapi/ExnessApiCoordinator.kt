@@ -33,6 +33,10 @@ class ExnessApiCoordinator(
     private val executionMutex = Mutex()
     private val processedSignalIds = LinkedHashSet<String>()
     private var periodicSyncJob: Job? = null
+    private var openPositionQuoteJob: Job? = null
+
+    @Volatile
+    private var trackedLocalOpenSymbols: Set<String> = emptySet()
 
     private val _uiState = MutableStateFlow(ExnessApiUiState())
     val uiState: StateFlow<ExnessApiUiState> = _uiState.asStateFlow()
@@ -96,6 +100,11 @@ class ExnessApiCoordinator(
                 isConnected = if (!isSignedIn) false else curr.isConnected,
                 exnessAuthenticated = if (!isSignedIn) false else curr.exnessAuthenticated
             )
+        }
+        if (!isSignedIn) {
+            stopOpenPositionQuotePoller()
+        } else {
+            ensureOpenPositionQuotePoller()
         }
     }
 
@@ -228,6 +237,10 @@ class ExnessApiCoordinator(
                 )
             }
             appendHistory("CONNECT", "--", "INFO", 0.0, "ERROR", errorCode = (err as? ExnessBackendException)?.errorCode.orEmpty(), reason = msg)
+            stopOpenPositionQuotePoller()
+        }
+        if (_uiState.value.isConnected && _uiState.value.exnessAuthenticated) {
+            ensureOpenPositionQuotePoller()
         }
         return res
     }
@@ -524,6 +537,8 @@ class ExnessApiCoordinator(
                 reason = out.message
             )
             if (out.ok) {
+                refreshQuotes(listOf(mappedInstrument))
+                ensureOpenPositionQuotePoller()
                 refreshDealsHistory()
             }
         }.onFailure { err ->
@@ -767,6 +782,52 @@ class ExnessApiCoordinator(
         }
     }
 
+    fun updateTrackedOpenSymbols(symbols: Set<String>) {
+        trackedLocalOpenSymbols = symbols
+            .map { it.trim().uppercase(Locale.US) }
+            .filter { it.isNotBlank() }
+            .toSet()
+        ensureOpenPositionQuotePoller()
+    }
+
+    private fun activeOpenQuoteSymbols(): List<String> {
+        val state = _uiState.value
+        val remote = state.openPositions.map { it.instrument.trim().uppercase(Locale.US) }
+        return (remote + trackedLocalOpenSymbols)
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
+
+    private fun ensureOpenPositionQuotePoller() {
+        val st = _uiState.value
+        val shouldPoll = st.isBackendSignedIn &&
+            st.isConnected &&
+            st.exnessAuthenticated &&
+            st.settings.backendBaseUrl.isNotBlank() &&
+            activeOpenQuoteSymbols().isNotEmpty()
+        if (!shouldPoll) {
+            stopOpenPositionQuotePoller()
+            return
+        }
+        if (openPositionQuoteJob?.isActive == true) return
+        openPositionQuoteJob = scope.launch {
+            while (true) {
+                val curr = _uiState.value
+                val symbols = activeOpenQuoteSymbols()
+                if (!curr.isBackendSignedIn || !curr.isConnected || !curr.exnessAuthenticated || symbols.isEmpty()) {
+                    break
+                }
+                refreshQuotes(symbols)
+                delay(OPEN_POSITION_QUOTE_POLL_MS)
+            }
+        }
+    }
+
+    private fun stopOpenPositionQuotePoller() {
+        openPositionQuoteJob?.cancel()
+        openPositionQuoteJob = null
+    }
+
     private fun startPeriodicSync() {
         periodicSyncJob?.cancel()
         periodicSyncJob = scope.launch {
@@ -816,6 +877,7 @@ class ExnessApiCoordinator(
     }
 
     companion object {
+        const val OPEN_POSITION_QUOTE_POLL_MS = 3_000L
         val DEFAULT_QUOTE_SYMBOLS = listOf("XAUUSD", "BTCUSD", "ETHUSD", "EURUSD", "GBPUSD", "USDJPY")
 
         fun normalizeBaseSymbol(raw: String): String =

@@ -48,6 +48,12 @@ class AutoTradingOrchestrator(
     )
     val backendClient = BrokerBackendClient()
 
+    val livePositionMarkTracker = LivePositionMarkTracker()
+    val liveOpenPositions: StateFlow<List<BrokerPositionEntity>> = livePositionMarkTracker.livePositions
+
+    @Volatile
+    private var latestExnessSnapshot: BrokerAccountSnapshot = BrokerAccountSnapshot()
+
     private val _accountSnapshot = MutableStateFlow(BrokerAccountSnapshot())
     val accountSnapshot: StateFlow<BrokerAccountSnapshot> = _accountSnapshot.asStateFlow()
 
@@ -91,6 +97,15 @@ class AutoTradingOrchestrator(
         scope.launch {
             refreshAccountSnapshot()
         }
+        scope.launch {
+            repository.openBrokerPositionsFlow.collect { openList ->
+                livePositionMarkTracker.syncBasePositions(openList)
+                brokerEngine.exnessRepositoryProvider()?.coordinator?.updateTrackedOpenSymbols(
+                    openList.map { it.symbol }.toSet()
+                )
+                refreshMarksInternal(symbolFilter = null, overrideChartTick = null)
+            }
+        }
     }
 
     fun recordBotActivity(
@@ -124,9 +139,11 @@ class AutoTradingOrchestrator(
                 BrokerAccountSnapshot.DEFAULT_INSTRUMENTS
             }
             val snap = brokerEngine.getAccountSnapshot(instruments)
-            _accountSnapshot.value = snap
+            latestExnessSnapshot = snap
+            val marked = livePositionMarkTracker.livePositions.value
+            _accountSnapshot.value = livePositionMarkTracker.applyLiveEquity(snap, marked)
             _pendingOrders.value = brokerEngine.pendingOrderManager.listPending()
-            snap
+            _accountSnapshot.value
         } finally {
             _isSyncingBroker.value = false
         }
@@ -136,7 +153,9 @@ class AutoTradingOrchestrator(
         brokerEngine.exnessRepositoryProvider = { repo }
         scope.launch {
             repo.state.collect { exState ->
-                _accountSnapshot.value = brokerEngine.accountManager.updateFromExness(exState)
+                val base = brokerEngine.accountManager.updateFromExness(exState)
+                latestExnessSnapshot = base
+                refreshMarksInternal(symbolFilter = null, overrideChartTick = null)
             }
         }
     }
@@ -171,11 +190,56 @@ class AutoTradingOrchestrator(
     )
 
     /**
-     * Paper tick-by-tick fill simulation removed.
-     * Exness executes all SL/TP and live order matching on the broker server.
+     * Marks ALL open positions (including "HedgeBot Manual Entry") immediately in memory
+     * using Exness quotes first and live chart ticks as fallback, and flushes throttled
+     * updates to Room. Display-only: never executes simulated fills or local SL/TP closes.
      */
-    fun onMarketPriceTick(@Suppress("UNUSED_PARAMETER") symbol: String, @Suppress("UNUSED_PARAMETER") tick: LiveQuoteTick) {
-        // No-op: live positions & P&L come exclusively from Exness API sync.
+    fun onMarketPriceTick(symbol: String, tick: LiveQuoteTick) {
+        val norm = InstrumentSymbolResolver.normalize(symbol)
+        if (!tick.bid.isFinite() || !tick.ask.isFinite() || tick.bid <= 0.0 || tick.ask <= 0.0) return
+        val due = refreshMarksInternal(
+            symbolFilter = norm,
+            overrideChartTick = norm to tick
+        )
+        if (due.isNotEmpty()) {
+            scope.launch {
+                due.forEach { pos ->
+                    runCatching {
+                        repository.updateBrokerPositionMark(pos.id, pos.currentPrice, pos.floatingPnlUsd)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun refreshMarksInternal(
+        symbolFilter: String?,
+        overrideChartTick: Pair<String, LiveQuoteTick>?
+    ): List<BrokerPositionEntity> {
+        val exnessRepo = brokerEngine.exnessRepositoryProvider()
+        val due = livePositionMarkTracker.applyLiveQuotes(
+            exnessQuoteProvider = { sym -> exnessRepo?.quoteFor(sym) },
+            chartTickProvider = { sym ->
+                if (overrideChartTick != null && InstrumentSymbolResolver.isSameInstrument(sym, overrideChartTick.first)) {
+                    overrideChartTick.second
+                } else {
+                    liveQuoteLookup(sym)
+                }
+            },
+            symbolFilter = symbolFilter
+        )
+        if (due.isNotEmpty() && symbolFilter == null) {
+            scope.launch {
+                due.forEach { pos ->
+                    runCatching {
+                        repository.updateBrokerPositionMark(pos.id, pos.currentPrice, pos.floatingPnlUsd)
+                    }
+                }
+            }
+        }
+        val liveList = livePositionMarkTracker.livePositions.value
+        _accountSnapshot.value = livePositionMarkTracker.applyLiveEquity(latestExnessSnapshot, liveList)
+        return due
     }
 
     private fun pushTradeEntryMarker(

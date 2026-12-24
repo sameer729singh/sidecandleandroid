@@ -155,6 +155,9 @@ class BrokerEngine(
                 val execPrice = liveQuote?.let { if (direction == "BUY") it.ask else it.bid }
                     ?: request.entryPrice.takeIf { it > 0.0 }
                     ?: 0.0
+                val initialMarkPrice = liveQuote?.let { if (direction == "BUY") it.bid else it.ask }
+                    ?.takeIf { it > 0.0 }
+                    ?: execPrice
                 val fillMsg = out.message.ifBlank {
                     "Exness ${out.status.uppercase(Locale.US)} $direction $mappedSymbol (${String.format(Locale.US, "%.2f", request.lotSize)} lot • #$ticketId)"
                 }
@@ -166,7 +169,7 @@ class BrokerEngine(
                         direction = direction,
                         lotSize = request.lotSize,
                         entryPrice = execPrice,
-                        currentPrice = execPrice,
+                        currentPrice = initialMarkPrice,
                         stopLoss = request.stopLoss,
                         takeProfit = request.takeProfit,
                         strategyName = request.strategyName,
@@ -199,14 +202,28 @@ class BrokerEngine(
     }
 
     /**
-     * Paper SL/TP simulation and local pending order matching have been removed.
-     * Exness server executes all SL/TP triggers natively.
+     * Marks open positions for [symbol] using Exness-first Bid/Ask with chart tick fallback.
+     * Display-only: never executes simulated fills or local SL/TP closes (Exness handles those natively).
      */
     suspend fun onMarketTick(
         symbol: String,
-        @Suppress("UNUSED_PARAMETER") tick: LiveQuoteTick,
+        tick: LiveQuoteTick,
         @Suppress("UNUSED_PARAMETER") emergencyStopActive: Boolean = false
-    ): BrokerTickUpdateSummary = BrokerTickUpdateSummary(symbol = symbol)
+    ): BrokerTickUpdateSummary = mutex.withLock {
+        val norm = InstrumentSymbolResolver.normalize(symbol)
+        val openForSymbol = positionManager.getOpenPositions()
+            .filter { InstrumentSymbolResolver.isSameInstrument(it.symbol, norm) }
+        if (openForSymbol.isEmpty()) return@withLock BrokerTickUpdateSummary(symbol = norm)
+        val exQuote = exnessRepositoryProvider()?.quoteFor(norm)
+        val resolved = LivePositionMarkTracker.resolveBestQuote(norm, exQuote, tick)
+            ?: return@withLock BrokerTickUpdateSummary(symbol = norm)
+        var updatedCount = 0
+        for (pos in openForSymbol) {
+            positionManager.updateMarkToMarket(pos, resolved.bid, resolved.ask)
+            updatedCount++
+        }
+        BrokerTickUpdateSummary(symbol = norm, updatedPositionsCount = updatedCount)
+    }
 
     suspend fun modifyPositionSlTp(positionId: Long, newSl: Double?, newTp: Double?): BrokerModifyResult = mutex.withLock {
         val pos = positionManager.getPositionById(positionId)

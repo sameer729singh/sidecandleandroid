@@ -436,7 +436,7 @@ class SideCandleViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
         viewModelScope.launch {
-            repository.openBrokerPositionsFlow.collect { openPos ->
+            autoTradingOrchestrator.liveOpenPositions.collect { openPos ->
                 _uiState.update { it.copy(openBrokerPositions = openPos) }
             }
         }

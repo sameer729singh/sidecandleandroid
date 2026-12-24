@@ -1385,8 +1385,13 @@ private fun OpenPositionCard(
         pos.floatingPnlUsd < 0.0 -> BearishCrimson
         else -> MaterialTheme.colorScheme.onSurface
     }
+    val borderCol = when {
+        pos.floatingPnlUsd > 0.0 -> BullishEmerald.copy(alpha = 0.35f)
+        pos.floatingPnlUsd < 0.0 -> BearishCrimson.copy(alpha = 0.35f)
+        else -> MaterialTheme.colorScheme.outlineVariant
+    }
     TerminalCard(
-        borderColor = if (pos.floatingPnlUsd >= 0.0) BullishEmerald.copy(alpha = 0.35f) else BearishCrimson.copy(alpha = 0.35f)
+        borderColor = borderCol
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
