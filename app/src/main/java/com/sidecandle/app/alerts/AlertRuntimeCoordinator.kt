@@ -260,7 +260,7 @@ class AlertRuntimeCoordinator(
                     category = AlertCategory.STRATEGY_SIGNAL,
                     instrument = symbol,
                     timeframe = timeframe,
-                    chartLabel = "$symbol ($timeframe) • Paper Bot",
+                    chartLabel = "$symbol ($timeframe) • Exness Bot",
                     strategyName = strategyName,
                     detectedPrice = price,
                     detectionConfidence = 1.0f,

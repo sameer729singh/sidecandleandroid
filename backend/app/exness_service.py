@@ -24,6 +24,7 @@ from app.models import (
     OrderDto,
     OrderExecutionResponse,
     PositionDto,
+    QuoteDto,
 )
 from app.security import (
     generate_idempotency_key,
@@ -262,11 +263,20 @@ class ExnessApiService:
         bal_str = str(state.get("balance") or "0.00")
         eq_str = str(state.get("equity") or "0.00")
         margin_str = str(state.get("used_margin") or "0.00")
+        free_margin_raw = state.get("free_margin")
         try:
             pnl = (Decimal(eq_str) - Decimal(bal_str)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             pnl_str = str(pnl)
         except Exception:
             pnl_str = "0.00"
+        if free_margin_raw is not None and str(free_margin_raw).strip() != "":
+            free_margin_str = str(free_margin_raw)
+        else:
+            try:
+                fm = (Decimal(eq_str) - Decimal(margin_str)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                free_margin_str = str(fm)
+            except Exception:
+                free_margin_str = "0.00"
 
         raw_positions = data.get("positions") if isinstance(data.get("positions"), list) else []
         positions = [
@@ -313,6 +323,7 @@ class ExnessApiService:
             balance=bal_str,
             equity=eq_str,
             used_margin=margin_str,
+            free_margin=free_margin_str,
             unrealized_pnl=pnl_str,
             open_positions=positions,
             active_orders=orders,
@@ -553,11 +564,19 @@ class ExnessApiService:
         except Exception:
             pass
 
+        ack_pos_id = str(ack.get("position_id") or ack.get("order_id") or "") if isinstance(ack, dict) else ""
+        if not ack_pos_id and updated_balance and updated_balance.open_positions:
+            # Best-effort match to newest matching position if Exness omitted position_id in ack
+            matched = [p for p in updated_balance.open_positions if p.instrument.upper() == resolved_inst.upper() and p.direction.lower() == clean_side]
+            if len(matched) == 1:
+                ack_pos_id = matched[0].position_id
+
         if final_status == "confirmed":
             resp = OrderExecutionResponse(
                 ok=True,
                 status="confirmed",
                 operation_id=op_id,
+                position_id=ack_pos_id,
                 idempotency_key=key,
                 instrument=resolved_inst,
                 side=clean_side.upper(),
@@ -572,6 +591,7 @@ class ExnessApiService:
                 ok=False,
                 status=final_status,
                 operation_id=op_id,
+                position_id=ack_pos_id,
                 idempotency_key=key,
                 instrument=resolved_inst,
                 side=clean_side.upper(),
@@ -585,6 +605,7 @@ class ExnessApiService:
                 ok=True,
                 status="pending",
                 operation_id=op_id,
+                position_id=ack_pos_id,
                 idempotency_key=key,
                 instrument=resolved_inst,
                 side=clean_side.upper(),
@@ -683,6 +704,180 @@ class ExnessApiService:
 
         self._remember_idempotency(key, resp)
         return resp
+
+    async def modify_position_sl_tp(
+        self,
+        position_id: str,
+        stop_loss_price: float | None = None,
+        take_profit_price: float | None = None,
+        idempotency_key: str | None = None,
+    ) -> OrderExecutionResponse:
+        cfg_ok, acct_ok, key_ok, cfg_msg = self._check_config_and_keys()
+        if not (cfg_ok and acct_ok and key_ok):
+            raise ExnessUpstreamError(503, error_name="BACKEND_NOT_CONFIGURED", description=cfg_msg)
+
+        clean_pid = position_id.strip()
+        if not is_valid_account_id(clean_pid):
+            raise ValueError("position_id must be a valid numeric identifier.")
+        if stop_loss_price is None and take_profit_price is None:
+            raise ValueError("Provide stop_loss_price and/or take_profit_price.")
+
+        key = (idempotency_key or "").strip()
+        if key:
+            if not is_valid_idempotency_key(key):
+                raise ValueError("idempotency_key must match [A-Za-z0-9._~-]{5,128}.")
+            if key in self._idempotency_results:
+                return self._idempotency_results[key]
+        else:
+            key = generate_idempotency_key("mod")
+
+        payload: dict[str, Any] = {}
+        if stop_loss_price is not None:
+            payload["stop_loss_price"] = _decimal_str(stop_loss_price) if stop_loss_price > 0 else "0"
+        if take_profit_price is not None:
+            payload["take_profit_price"] = _decimal_str(take_profit_price) if take_profit_price > 0 else "0"
+
+        ap_url, _ = await self.discover_access_point(force=False)
+        acct_id = self.settings.exness_account_id
+        body_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        ack = await self._signed_request(
+            ap_url,
+            "PATCH",
+            f"/v1/trading/accounts/{acct_id}/positions/{clean_pid}",
+            body_bytes=body_bytes,
+            idempotency_key=key,
+        )
+        op_id = str(ack.get("operation_id") or "") if isinstance(ack, dict) else ""
+
+        final_status = "pending"
+        err_code = ""
+        err_msg = ""
+        if op_id:
+            final_status, err_code, err_msg = await self._poll_operation(ap_url, op_id)
+
+        updated_balance: BalanceResponse | None = None
+        try:
+            updated_balance = await self._fetch_snapshot(ap_url, self._last_account_info)
+            self._last_balance = updated_balance
+        except Exception:
+            pass
+
+        if final_status == "confirmed":
+            resp = OrderExecutionResponse(
+                ok=True,
+                status="confirmed",
+                operation_id=op_id,
+                position_id=clean_pid,
+                idempotency_key=key,
+                side="MODIFY",
+                message=f"SL/TP updated for position #{clean_pid}.",
+                balance=updated_balance,
+            )
+        elif final_status in ("rejected", "failed"):
+            code_num = int(err_code) if err_code.isdigit() else 0
+            friendly = describe_exness_error(200, code=code_num, error_name=err_msg or err_code)
+            resp = OrderExecutionResponse(
+                ok=False,
+                status=final_status,
+                operation_id=op_id,
+                position_id=clean_pid,
+                idempotency_key=key,
+                side="MODIFY",
+                error_code=err_code or err_msg,
+                message=friendly,
+                balance=updated_balance,
+            )
+        else:
+            resp = OrderExecutionResponse(
+                ok=True,
+                status="pending",
+                operation_id=op_id,
+                position_id=clean_pid,
+                idempotency_key=key,
+                side="MODIFY",
+                message=f"Modify SL/TP for #{clean_pid} accepted (op {op_id}).",
+                balance=updated_balance,
+            )
+        self._remember_idempotency(key, resp)
+        return resp
+
+    async def get_quotes(self, instruments: list[str]) -> list[QuoteDto]:
+        cfg_ok, acct_ok, key_ok, cfg_msg = self._check_config_and_keys()
+        if not (cfg_ok and acct_ok and key_ok):
+            raise ExnessUpstreamError(503, error_name="BACKEND_NOT_CONFIGURED", description=cfg_msg)
+
+        cleaned = [
+            _resolve_instrument(sym, self._cached_instruments)
+            for sym in instruments
+            if sym and sym.strip()
+        ]
+        if not cleaned:
+            return []
+        unique_syms = list(dict.fromkeys(cleaned))[:25]
+        joined = ",".join(unique_syms)
+        ap_url, _ = await self.discover_access_point(force=False)
+        acct_id = self.settings.exness_account_id
+
+        data: dict[str, Any] | list[Any]
+        try:
+            data = await self._signed_request(
+                ap_url,
+                "GET",
+                f"/v1/market-data/accounts/{acct_id}/quotes?instruments={joined}",
+            )
+        except ExnessUpstreamError as err:
+            if err.http_status != 404:
+                raise
+            data = await self._signed_request(
+                ap_url,
+                "GET",
+                f"/v1/trading/accounts/{acct_id}/quotes?instruments={joined}",
+            )
+
+        raw_items: list[Any]
+        if isinstance(data, list):
+            raw_items = data
+        elif isinstance(data, dict):
+            raw = data.get("quotes") or data.get("items") or []
+            raw_items = raw if isinstance(raw, list) else []
+        else:
+            raw_items = []
+
+        now_ms = int(time.time() * 1000)
+        quotes: list[QuoteDto] = []
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            inst = str(item.get("instrument") or item.get("symbol") or "").strip()
+            bid_str = str(item.get("bid") or "").strip()
+            ask_str = str(item.get("ask") or "").strip()
+            if not inst or not bid_str or not ask_str:
+                continue
+            spread_pts = str(item.get("spread_points") or item.get("spread") or "")
+            if not spread_pts:
+                try:
+                    diff = Decimal(ask_str) - Decimal(bid_str)
+                    point = Decimal("0.01") if ("XAU" in inst.upper() or "JPY" in inst.upper()) else Decimal("0.00001")
+                    if "BTC" in inst.upper() or "ETH" in inst.upper():
+                        point = Decimal("0.1")
+                    spread_pts = str((diff / point).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+                except Exception:
+                    spread_pts = "0"
+            ts_val = item.get("timestamp_ms") or item.get("time") or now_ms
+            try:
+                ts_ms = int(ts_val)
+            except Exception:
+                ts_ms = now_ms
+            quotes.append(
+                QuoteDto(
+                    instrument=inst,
+                    bid=bid_str,
+                    ask=ask_str,
+                    spread_points=spread_pts,
+                    timestamp_ms=ts_ms,
+                )
+            )
+        return quotes
 
     async def get_deals(self, limit: int = 50) -> list[DealDto]:
         cfg_ok, acct_ok, key_ok, cfg_msg = self._check_config_and_keys()

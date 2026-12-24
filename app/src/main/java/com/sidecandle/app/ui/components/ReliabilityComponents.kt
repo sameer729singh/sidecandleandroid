@@ -76,10 +76,10 @@ fun BrokerLatencyPill(
             BearishCrimson.copy(alpha = 0.55f)
         )
         BrokerHeartbeatStatus.LOCAL_PAPER -> Quadruple(
-            "Paper Engine · Local",
-            PaperModeBlue,
-            PaperModeBlueContainer,
-            PaperModeBlue.copy(alpha = 0.45f)
+            "Exness API · Offline",
+            BearishCrimson,
+            BearishCrimsonContainer,
+            BearishCrimson.copy(alpha = 0.45f)
         )
     }
 
@@ -166,7 +166,7 @@ fun LiveModeConfirmDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Stay in Paper")
+                Text("Cancel")
             }
         }
     )

@@ -72,7 +72,7 @@ class AutoTradingOrchestrator(
     private val _currentBotActivity = MutableStateFlow("Idle — start chart monitoring to evaluate live strategies")
     val currentBotActivity: StateFlow<String> = _currentBotActivity.asStateFlow()
 
-    private val _nextBotAction = MutableStateFlow("Ready for manual or automated paper trades")
+    private val _nextBotAction = MutableStateFlow("Connect Exness API in Settings to execute trades")
     val nextBotAction: StateFlow<String> = _nextBotAction.asStateFlow()
 
     private val _backendStatus = MutableStateFlow(BrokerBackendStatus())
@@ -132,40 +132,18 @@ class AutoTradingOrchestrator(
         }
     }
 
-    fun getPaperBalanceUsd(): Double = brokerEngine.accountManager.getBalanceUsd()
-
-    suspend fun recordBotRealizedPnl(realizedPnlUsd: Double): BrokerAccountSnapshot {
-        val instruments = repository.getMarketInstrumentsSnapshot().map { it.symbol }.ifEmpty {
-            BrokerAccountSnapshot.DEFAULT_INSTRUMENTS
+    fun attachExnessRepository(repo: com.sidecandle.app.exnessapi.ExnessTradingRepository) {
+        brokerEngine.exnessRepositoryProvider = { repo }
+        scope.launch {
+            repo.state.collect { exState ->
+                _accountSnapshot.value = brokerEngine.accountManager.updateFromExness(exState)
+            }
         }
-        val snap = brokerEngine.applyExternalRealizedPnl(realizedPnlUsd, instruments)
-        _accountSnapshot.value = snap
-        return snap
     }
 
-    suspend fun configurePaperAccount(
-        initialBalanceUsd: Double?,
-        leverage: Int?,
-        resetBalance: Boolean,
-        closeOpenPositionsOnReset: Boolean = false,
-        accountName: String? = null
-    ): BrokerAccountSnapshot {
-        val snap = brokerEngine.configurePaperAccount(
-            initialBalanceUsd = initialBalanceUsd,
-            leverage = leverage,
-            resetBalance = resetBalance,
-            closeOpenPositionsOnReset = closeOpenPositionsOnReset,
-            accountName = accountName
-        )
-        _accountSnapshot.value = snap
-        _pendingOrders.value = brokerEngine.pendingOrderManager.listPending()
-        repository.appendLog(
-            LogLevel.INFO,
-            "BROKER",
-            "Paper account updated: Balance=$${String.format(Locale.US, "%,.2f", snap.balance)}, Leverage=1:${snap.leverage}."
-        )
-        return snap
-    }
+    fun getAccountBalanceUsd(): Double =
+        brokerEngine.exnessRepositoryProvider()?.state?.value?.accountState?.balanceDouble
+            ?: brokerEngine.accountManager.getBalanceUsd()
 
     suspend fun testOptionalBackendServer(serverUrl: String, bearerToken: String = ""): BrokerBackendStatus {
         val status = backendClient.checkHealth(serverUrl, bearerToken)
@@ -193,48 +171,11 @@ class AutoTradingOrchestrator(
     )
 
     /**
-     * Triggered on EVERY live market tick emitted by the existing MarketDataEngine.
-     * Reuses the existing chart price feed — zero duplicate price engines!
+     * Paper tick-by-tick fill simulation removed.
+     * Exness executes all SL/TP and live order matching on the broker server.
      */
-    fun onMarketPriceTick(symbol: String, tick: LiveQuoteTick) {
-        scope.launch {
-            val emergency = riskManager.lockState.value.emergencyStopActive
-            val summary = brokerEngine.onMarketTick(
-                symbol = symbol,
-                tick = tick,
-                emergencyStopActive = emergency
-            )
-            val hasOpenBotTradeForSymbol = repository.getAllOpenPaperTrades().any {
-                InstrumentSymbolResolver.isSameInstrument(it.symbol, symbol)
-            }
-            if (summary.updatedPositionsCount > 0 ||
-                summary.triggeredPendingOrders.isNotEmpty() ||
-                summary.closedSlTpPositions.isNotEmpty() ||
-                hasOpenBotTradeForSymbol
-            ) {
-                refreshAccountSnapshot()
-            }
-            summary.triggeredPendingOrders.forEach { pending ->
-                pushTradeEntryMarker(
-                    symbol = pending.symbol,
-                    direction = pending.direction,
-                    price = pending.entryPrice,
-                    label = "${pending.orderType.label} FILLED",
-                    strategyName = pending.strategyName
-                )
-                val msg = "Pending ${pending.orderType.label} ${pending.symbol} #${pending.orderId} triggered @ ${SmartAlertEngine.formatPrice(pending.entryPrice)}."
-                _lastExecutionBanner.value = msg
-                recordBotActivity("ORDER", pending.symbol, msg, "SUCCESS")
-                repository.appendLog(LogLevel.INFO, "BROKER", msg)
-            }
-            summary.closedSlTpPositions.forEach { (closedPos, reason) ->
-                val pnl = closedPos.realizedPnlUsd ?: 0.0
-                val msg = "${reason.replace('_', ' ')} hit on ${closedPos.direction} ${closedPos.symbol} #${closedPos.brokerOrderId} (${String.format(Locale.US, "%+.2f", pnl)} USD)."
-                _lastExecutionBanner.value = msg
-                recordBotActivity("ORDER", closedPos.symbol, msg, if (pnl >= 0) "SUCCESS" else "WARN")
-                repository.appendLog(LogLevel.INFO, "BROKER", msg)
-            }
-        }
+    fun onMarketPriceTick(@Suppress("UNUSED_PARAMETER") symbol: String, @Suppress("UNUSED_PARAMETER") tick: LiveQuoteTick) {
+        // No-op: live positions & P&L come exclusively from Exness API sync.
     }
 
     private fun pushTradeEntryMarker(
@@ -532,23 +473,12 @@ class AutoTradingOrchestrator(
             currentActivity = "Signal detected: $dir ${signal.symbol}",
             nextAction = when {
                 cfg.autoTradingEnabled && cfg.executionMode == AutoTradingExecutionMode.AUTOMATIC_EXECUTION ->
-                    "Validating & auto-executing in Side Candle Paper Broker"
+                    "Validating & routing directly to Exness API"
                 cfg.executionMode == AutoTradingExecutionMode.MANUAL_APPROVAL ->
                     "Waiting for manual approval"
                 else -> "Alert Only mode"
             }
         )
-
-        runCatching {
-            onLiveSignalEmitted?.invoke(
-                signal.strategyName,
-                signal.symbol,
-                dir,
-                alert.triggeredAtEpochMs,
-                signal.stopLoss,
-                signal.takeProfit
-            )
-        }
 
         if (cfg.autoTradingEnabled && cfg.executionMode == AutoTradingExecutionMode.AUTOMATIC_EXECUTION) {
             executeSignalById(signal.id, isManualApprovalOverride = false)

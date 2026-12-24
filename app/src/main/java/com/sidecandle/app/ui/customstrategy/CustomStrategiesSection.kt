@@ -880,12 +880,10 @@ internal fun signalColors(signal: String) = when (signal.uppercase(Locale.US)) {
 
 internal fun modeBadgeBg(mode: StrategyExecutionMode) = when (mode) {
     StrategyExecutionMode.ALERT_ONLY -> DiagnosticCyanContainer
-    StrategyExecutionMode.PAPER_TRADING -> GoldAmberContainer
     StrategyExecutionMode.LIVE_TRADING -> BearishCrimsonContainer
 }
 
 internal fun modeBadgeFg(mode: StrategyExecutionMode) = when (mode) {
     StrategyExecutionMode.ALERT_ONLY -> DiagnosticCyan
-    StrategyExecutionMode.PAPER_TRADING -> GoldAmber
     StrategyExecutionMode.LIVE_TRADING -> BearishCrimson
 }

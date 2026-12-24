@@ -156,7 +156,7 @@ class SmartAlertEngineTest {
             takeProfit = 2380.0,
             floatingPnlUsd = -21.0,
             realizedPnlUsd = null,
-            executionMethod = "PAPER_SIMULATION",
+            executionMethod = "EXNESS_API",
             accountMode = "DEMO",
             strategyName = "EMA 9/21",
             executionStatus = "OPEN",

@@ -55,6 +55,6 @@ class SideCandleBrokerController : TradingTerminalController {
         launched = true,
         appName = displayName,
         packageName = packageName,
-        message = "Side Candle Paper Broker is active inside the app."
+        message = "Exness API execution engine is built into the app."
     )
 }

@@ -1459,7 +1459,7 @@ private fun PositionExecutionDetailsDialog(
                 KeyValueRow("Opened", formatter.format(Instant.ofEpochMilli(position.openedAtEpochMs)))
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Text(
-                    text = position.brokerResponse.ifBlank { "Executed via Side Candle Paper Broker." },
+                    text = position.brokerResponse.ifBlank { "Executed via Exness API." },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

@@ -512,7 +512,7 @@ fun FastApiAuthScreen(
                             .testTag("auth_continue_local_button")
                     ) {
                         Text(
-                            text = "Continue in Local / Paper Mode",
+                            text = "Continue Offline (Charts Only)",
                             color = MaterialTheme.colorScheme.onBackground,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,

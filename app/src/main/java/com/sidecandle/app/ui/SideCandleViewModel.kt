@@ -141,7 +141,7 @@ data class SideCandleUiState(
     val brokerTradeMarkers: List<ChartSignalMarker> = emptyList(),
     val botActivityFeed: List<BotActivityEvent> = emptyList(),
     val currentBotActivity: String = "Idle — start chart monitoring to evaluate live strategies",
-    val nextBotAction: String = "Ready for manual or automated paper trades",
+    val nextBotAction: String = "Connect Exness API in Settings to trade",
     val isSubmittingManualOrder: Boolean = false,
     val lastOrderLifecycleState: String = "IDLE",
     val emergencyStopOpenPositionsPromptCount: Int? = null,
@@ -740,7 +740,7 @@ class SideCandleViewModel(application: Application) : AndroidViewModel(applicati
             repository.appendLog(
                 if (enabled) LogLevel.WARN else LogLevel.INFO,
                 "AUTO_TRADE",
-                if (enabled) "Automated paper execution ENABLED (${nextMode.label})."
+                if (enabled) "Automated Exness execution ENABLED (${nextMode.label})."
                 else "Automated execution PAUSED — switched to Manual Approval."
             )
             _messages.emit(
@@ -929,11 +929,7 @@ class SideCandleViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             val validation = SandboxedScriptEngine.validate(template.code, template.language)
             val now = System.currentTimeMillis()
-            val defaultMode = if (template.language == StrategyLanguage.PYTHON_MT5_BOT) {
-                StrategyExecutionMode.PAPER_TRADING.name
-            } else {
-                StrategyExecutionMode.PAPER_TRADING.name
-            }
+            val defaultMode = StrategyExecutionMode.ALERT_ONLY.name
             val entity = CustomStrategyEntity(
                 name = template.name,
                 description = template.description,
@@ -962,8 +958,8 @@ class SideCandleViewModel(application: Application) : AndroidViewModel(applicati
                 changeNote = "Created from template: ${template.name}"
             )
             onSynced(persisted, snapshot)
-            repository.appendLog(LogLevel.INFO, "CUSTOM_STRATEGY", "Created bot from template '${template.name}' (Paper Trading default).")
-            _messages.emit("Added '${template.name}' in Paper Trading mode.")
+            repository.appendLog(LogLevel.INFO, "CUSTOM_STRATEGY", "Created bot from template '${template.name}' (Alert-Only default).")
+            _messages.emit("Added '${template.name}' in Alert-Only mode.")
             onCloned(id)
         }
     }
@@ -985,8 +981,8 @@ class SideCandleViewModel(application: Application) : AndroidViewModel(applicati
                 )
                 onSynced(dup, snap)
             }
-            repository.appendLog(LogLevel.INFO, "CUSTOM_STRATEGY", "Duplicated bot '${strategy.name}' (Paper Trading default).")
-            _messages.emit("Duplicated '${strategy.name}' in Paper Trading mode.")
+            repository.appendLog(LogLevel.INFO, "CUSTOM_STRATEGY", "Duplicated bot '${strategy.name}' (Alert-Only default).")
+            _messages.emit("Duplicated '${strategy.name}' in Alert-Only mode.")
         }
     }
 
@@ -1119,7 +1115,7 @@ class SideCandleViewModel(application: Application) : AndroidViewModel(applicati
             preferencesRepo.setEngineStatus(EngineStatus.STOPPED)
             _messages.emit(
                 if (closeAllPositions) {
-                    "Emergency Stop: $stopped bot(s) stopped, $closedPaper paper position(s) closed. ${brokerCloseSummary.orEmpty()}"
+                    "Emergency Stop: $stopped bot(s) stopped. ${brokerCloseSummary.orEmpty()}"
                 } else {
                     "Emergency Stop: $stopped bot(s) stopped."
                 }
@@ -1296,7 +1292,7 @@ class SideCandleViewModel(application: Application) : AndroidViewModel(applicati
                 instrumentsCsv = draft.instrumentsCsv,
                 timeframe = draft.timeframe,
                 code = draft.code,
-                executionMode = StrategyExecutionMode.PAPER_TRADING.name,
+                executionMode = StrategyExecutionMode.ALERT_ONLY.name,
                 isEnabled = false,
                 isPaused = false,
                 liveModeConfirmed = false,
@@ -1319,7 +1315,7 @@ class SideCandleViewModel(application: Application) : AndroidViewModel(applicati
                 changeNote = "Imported from $fileName"
             )
             onSynced(persisted, snap)
-            _messages.emit("Imported '${persisted.name}' (${draft.language.shortBadge}) in Paper Trading mode.")
+            _messages.emit("Imported '${persisted.name}' (${draft.language.shortBadge}) in Alert-Only mode.")
             onImported(id)
         }
     }
@@ -1358,8 +1354,8 @@ class SideCandleViewModel(application: Application) : AndroidViewModel(applicati
             preferencesRepo.setAccountMode(AccountMode.DEMO, false)
             val currentAt = preferencesRepo.getAutoTradingConfigSnapshot()
             preferencesRepo.updateAutoTradingConfig(currentAt.copy(accountMode = AccountMode.DEMO))
-            repository.appendLog(LogLevel.INFO, "RISK", "Side Candle Paper Broker active (simulated paper mode).")
-            _messages.emit("Side Candle Paper Broker runs in simulated Paper Mode on live chart prices.")
+            repository.appendLog(LogLevel.INFO, "RISK", "Trading mode managed by connected Exness account (Demo or Live).")
+            _messages.emit("Trading mode follows your connected Exness account.")
         }
     }
 
@@ -1382,7 +1378,7 @@ class SideCandleViewModel(application: Application) : AndroidViewModel(applicati
     fun saveAutoTradingConfig(config: AutoTradingConfig) {
         viewModelScope.launch {
             preferencesRepo.updateAutoTradingConfig(config)
-            val modeMsg = "${config.executionMode.label} • Paper Broker"
+            val modeMsg = "${config.executionMode.label} • Exness API"
             repository.appendLog(LogLevel.INFO, "AUTO_TRADE", "Saved Auto-Trading Settings ($modeMsg).")
             _messages.emit("Auto-Trading Settings saved ($modeMsg).")
         }
@@ -1392,32 +1388,12 @@ class SideCandleViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             val snap = autoTradingOrchestrator.refreshAccountSnapshot()
             _messages.emit(
-                "Account refreshed • Balance $${String.format(Locale.US, "%,.2f", snap.balance)} • Equity $${String.format(Locale.US, "%,.2f", snap.equity)}"
+                if (snap.connected) {
+                    "Exness refreshed • Balance $${String.format(Locale.US, "%,.2f", snap.balance)} • Equity $${String.format(Locale.US, "%,.2f", snap.equity)}"
+                } else {
+                    "Exness disconnected — open Settings → Exness Connection"
+                }
             )
-        }
-    }
-
-    fun configurePaperAccount(
-        initialBalanceUsd: Double?,
-        leverage: Int?,
-        resetBalance: Boolean,
-        closeOpenPositionsOnReset: Boolean = false,
-        accountName: String? = null
-    ) {
-        viewModelScope.launch {
-            val snap = autoTradingOrchestrator.configurePaperAccount(
-                initialBalanceUsd = initialBalanceUsd,
-                leverage = leverage,
-                resetBalance = resetBalance,
-                closeOpenPositionsOnReset = closeOpenPositionsOnReset,
-                accountName = accountName
-            )
-            val msg = if (resetBalance) {
-                "Paper account reset to $${String.format(Locale.US, "%,.2f", snap.balance)} (1:${snap.leverage})."
-            } else {
-                "Paper account updated • Leverage 1:${snap.leverage} • Balance $${String.format(Locale.US, "%,.2f", snap.balance)}."
-            }
-            _messages.emit(msg)
         }
     }
 

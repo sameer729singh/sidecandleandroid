@@ -83,7 +83,7 @@ class SideCandleBrokerEngineTest {
             takeProfit = 2660.0,
             floatingPnlUsd = 0.0,
             realizedPnlUsd = null,
-            executionMethod = BrokerExecutionMode.PAPER_SIMULATION.name,
+            executionMethod = BrokerExecutionMode.EXNESS_API.name,
             accountMode = "DEMO",
             strategyName = "Manual",
             executionStatus = "OPEN"
@@ -171,48 +171,67 @@ class SideCandleBrokerEngineTest {
     }
 
     @Test
-    fun accountManagerTracksBalanceEquityMarginAndReset() {
+    fun accountManagerMirrorsExnessSnapshotAndDefaultsDisconnectedZero() {
         val accountManager = AccountManager(context = null)
-        accountManager.configurePaperAccount(
-            newInitialBalanceUsd = 5_000.0,
-            newLeverage = 500,
-            resetCurrentBalance = true
-        )
-        assertEquals(5_000.0, accountManager.getBalanceUsd(), 0.01)
-        assertEquals(500, accountManager.getLeverage())
+        assertEquals(0.0, accountManager.getBalanceUsd(), 0.001)
+        assertEquals(0, accountManager.getLeverage())
 
-        accountManager.applyRealizedPnl(250.0)
-        assertEquals(5_250.0, accountManager.getBalanceUsd(), 0.01)
-        assertEquals(250.0, accountManager.getClosedPnlUsd(), 0.01)
+        val disconnected = accountManager.buildSnapshot()
+        assertFalse(disconnected.connected)
+        assertEquals(0.0, disconnected.equity, 0.001)
 
-        val openPos = listOf(
-            BrokerPositionEntity(
-                id = 1L,
-                brokerOrderId = "SC-10",
-                idempotencyKey = "k-10",
-                symbol = "XAUUSD",
-                direction = "BUY",
-                lotSize = 0.10,
-                entryPrice = 2500.0,
-                currentPrice = 2510.0,
-                stopLoss = null,
-                takeProfit = null,
-                floatingPnlUsd = 100.0,
-                realizedPnlUsd = null,
-                executionMethod = BrokerExecutionMode.PAPER_SIMULATION.name,
-                accountMode = "DEMO",
-                strategyName = "Manual",
-                executionStatus = "OPEN"
+        val liveSnap = accountManager.updateFromExness(
+            com.sidecandle.app.exnessapi.ExnessApiUiState(
+                isBackendSignedIn = true,
+                isConnected = true,
+                exnessAuthenticated = true,
+                accountId = "EX-123456",
+                accountInfo = com.sidecandle.app.exnessapi.ExnessAccountInfo(
+                    accountId = "EX-123456",
+                    accountName = "Exness Demo",
+                    currency = "USD",
+                    leverage = "1:500",
+                    tradeMode = "demo"
+                ),
+                accountState = com.sidecandle.app.exnessapi.ExnessAccountState(
+                    balance = "5250.00",
+                    equity = "5350.00",
+                    usedMargin = "50.00",
+                    freeMargin = "5300.00",
+                    unrealizedPnl = "100.00"
+                ),
+                openPositions = listOf(
+                    com.sidecandle.app.exnessapi.ExnessPosition(
+                        positionId = "POS-1",
+                        instrument = "XAUUSD",
+                        direction = "BUY",
+                        volume = "0.10",
+                        openPrice = "2500.00",
+                        currentPrice = "2510.00",
+                        profit = "100.00"
+                    )
+                ),
+                dealsHistory = listOf(
+                    com.sidecandle.app.exnessapi.ExnessDealItem(
+                        dealId = "D-1",
+                        instrument = "XAUUSD",
+                        side = "BUY",
+                        volume = "0.10",
+                        price = "2500.00",
+                        profit = "250.00"
+                    )
+                )
             )
         )
-        val snap = accountManager.buildSnapshot(openPos, pendingOrdersCount = 1)
-        assertEquals(5_250.0, snap.balance, 0.01)
-        assertEquals(5_350.0, snap.equity, 0.01)
-        assertEquals(50.0, snap.usedMargin, 0.01) // 25000 / 500
-        assertEquals(5_300.0, snap.freeMargin, 0.01)
-        assertEquals(250.0, snap.closedPnlUsd, 0.01)
-        assertEquals(1, snap.openPositionsCount)
-        assertEquals(1, snap.pendingOrdersCount)
+        assertTrue(liveSnap.connected)
+        assertEquals(BrokerExecutionMode.EXNESS_API, liveSnap.executionMode)
+        assertEquals(5_250.0, liveSnap.balance, 0.01)
+        assertEquals(5_350.0, liveSnap.equity, 0.01)
+        assertEquals(50.0, liveSnap.usedMargin, 0.01)
+        assertEquals(5_300.0, liveSnap.freeMargin, 0.01)
+        assertEquals(500, liveSnap.leverage)
+        assertEquals(250.0, liveSnap.closedPnlUsd, 0.01)
+        assertEquals(1, liveSnap.openPositionsCount)
     }
 
     @Test
@@ -239,7 +258,7 @@ class SideCandleBrokerEngineTest {
             takeProfit = 2670.0,
             floatingPnlUsd = 0.0,
             realizedPnlUsd = null,
-            executionMethod = BrokerExecutionMode.PAPER_SIMULATION.name,
+            executionMethod = BrokerExecutionMode.EXNESS_API.name,
             accountMode = "DEMO",
             strategyName = "Manual",
             executionStatus = "OPEN"

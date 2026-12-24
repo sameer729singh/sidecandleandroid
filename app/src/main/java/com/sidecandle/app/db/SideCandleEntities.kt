@@ -114,7 +114,7 @@ data class CustomStrategyEntity(
     val instrumentsCsv: String = "XAUUSD",
     val timeframe: String = "5m",
     val code: String,
-    val executionMode: String = "PAPER_TRADING", // "PAPER_TRADING" (default), "ALERT_ONLY", "LIVE_TRADING"
+    val executionMode: String = "ALERT_ONLY", // "ALERT_ONLY" or "LIVE_TRADING"
     val isEnabled: Boolean = false,
     val liveModeConfirmed: Boolean = false,
     val lotSize: Double = 0.05,

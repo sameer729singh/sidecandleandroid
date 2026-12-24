@@ -33,8 +33,10 @@ from app.models import (
     LoginRequest,
     LogoutRequest,
     MessageResponse,
+    ModifyPositionRequest,
     OrderExecutionResponse,
     OrderRequest,
+    QuotesResponse,
     RefreshTokenRequest,
     RegisterRequest,
     RootResponse,
@@ -247,6 +249,34 @@ def create_app(
             volume=payload.volume,
             idempotency_key=payload.idempotency_key,
         )
+
+    @app.patch(
+        "/api/v1/exness/positions/{position_id}",
+        response_model=OrderExecutionResponse,
+        tags=["Exness"],
+    )
+    async def modify_position(
+        position_id: str,
+        body: ModifyPositionRequest,
+        _user: AuthenticatedUser = Depends(require_user),
+    ) -> OrderExecutionResponse:
+        return await service.modify_position_sl_tp(
+            position_id=position_id,
+            stop_loss_price=body.stop_loss_price,
+            take_profit_price=body.take_profit_price,
+            idempotency_key=body.idempotency_key,
+        )
+
+    @app.get("/api/v1/exness/quotes", response_model=QuotesResponse, tags=["Exness"])
+    async def market_quotes(
+        instruments: str = Query(..., min_length=1, max_length=500),
+        _user: AuthenticatedUser = Depends(require_user),
+    ) -> QuotesResponse:
+        import time as _time
+
+        requested = [part.strip() for part in instruments.split(",") if part.strip()]
+        items = await service.get_quotes(requested)
+        return QuotesResponse(items=items, count=len(items), synced_at_ms=int(_time.time() * 1000))
 
     @app.get("/api/v1/exness/deals", response_model=DealsResponse, tags=["Exness"])
     async def deals_history(

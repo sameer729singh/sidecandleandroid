@@ -254,6 +254,9 @@ class ExnessApiCoordinator(
 
     suspend fun refreshDealsHistory(): Result<List<ExnessDealItem>> {
         val baseUrl = _uiState.value.settings.backendBaseUrl.trim()
+        if (baseUrl.isBlank() || !_uiState.value.isBackendSignedIn) {
+            return Result.failure(IllegalStateException("Sign in and configure Exness backend URL first."))
+        }
         _uiState.update { it.copy(isLoadingHistory = true) }
         val res = backendClient.getDeals(baseUrl, limit = 50)
         _uiState.update { st ->
@@ -264,6 +267,48 @@ class ExnessApiCoordinator(
         }
         res.onFailure { err -> setErrorBanner(ExnessSecretScrubber.scrub(err.message ?: "Failed to load deals.")) }
         return res
+    }
+
+    suspend fun refreshQuotes(symbols: List<String> = DEFAULT_QUOTE_SYMBOLS): Result<List<ExnessQuote>> {
+        val state = _uiState.value
+        val baseUrl = state.settings.backendBaseUrl.trim()
+        if (baseUrl.isBlank() || !state.isBackendSignedIn) {
+            return Result.failure(IllegalStateException("Sign in and configure Exness backend URL first."))
+        }
+        val mapped = symbols
+            .plus(state.openPositions.map { it.instrument })
+            .map { ExnessSymbolMapper.toExnessInstrument(it, state.availableInstruments) }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(20)
+        if (mapped.isEmpty()) return Result.success(emptyList())
+        val res = backendClient.getQuotes(baseUrl, mapped)
+        res.onSuccess { quotes ->
+            _uiState.update { curr ->
+                val merged = curr.quotesBySymbol.toMutableMap()
+                quotes.forEach { q ->
+                    merged[q.instrument.uppercase(Locale.US)] = q
+                    merged[ExnessSymbolMapper.normalizeUiBase(q.instrument)] = q
+                }
+                curr.copy(quotesBySymbol = merged)
+            }
+        }
+        return res
+    }
+
+    suspend fun refreshAll(symbols: List<String> = DEFAULT_QUOTE_SYMBOLS): Result<Unit> {
+        refreshAuthState()
+        val state = _uiState.value
+        if (!state.isBackendSignedIn || state.settings.backendBaseUrl.isBlank()) {
+            val msg = "Configure your FastAPI backend and sign in under Settings → Exness Connection."
+            setErrorBanner(msg)
+            return Result.failure(IllegalStateException(msg))
+        }
+        val balanceRes = refreshBalance()
+        if (balanceRes.isFailure) return balanceRes
+        refreshQuotes(symbols)
+        refreshDealsHistory()
+        return Result.success(Unit)
     }
 
     suspend fun runDiagnostics(urlOverride: String? = null): Result<ExnessDiagnostics> {
@@ -415,44 +460,208 @@ class ExnessApiCoordinator(
         scope.launch { processSignalInternal(signal, bypassAutoRunningCheck) }
     }
 
-    fun closePosition(position: ExnessPosition) {
-        scope.launch {
-            executionMutex.withLock {
-                val baseUrl = _uiState.value.settings.backendBaseUrl.trim()
-                if (baseUrl.isBlank()) {
-                    setErrorBanner("Backend URL not configured.")
-                    return@withLock
-                }
-                _uiState.update { it.copy(isSubmittingOrder = true) }
-                val idempKey = ExnessIdempotencyKey.generate("cls")
-                val res = backendClient.closePosition(baseUrl, position.positionId, idempotencyKey = idempKey)
-                res.onSuccess { out ->
-                    _uiState.update { st ->
-                        st.copy(
-                            isSubmittingOrder = false,
-                            accountState = out.accountState ?: st.accountState,
-                            openPositions = out.openPositions ?: st.openPositions,
-                            activeOrders = out.activeOrders ?: st.activeOrders,
-                            statusBanner = out.message,
-                            statusIsError = !out.ok
-                        )
-                    }
-                    appendHistory(
-                        strategy = "CLOSE",
-                        symbol = position.instrument,
-                        side = "CLOSE",
-                        lot = position.volume.toDoubleOrNull() ?: 0.0,
-                        status = out.status.uppercase(Locale.US),
-                        operationId = out.operationId,
-                        errorCode = out.errorCode,
-                        reason = out.message
-                    )
-                }.onFailure { err ->
-                    val msg = ExnessSecretScrubber.scrub(err.message ?: "Close position failed.")
-                    _uiState.update { it.copy(isSubmittingOrder = false, statusBanner = msg, statusIsError = true) }
-                    appendHistory("CLOSE", position.instrument, "CLOSE", position.volume.toDoubleOrNull() ?: 0.0, "ERROR", reason = msg)
-                }
+    suspend fun placeMarketOrder(
+        side: String,
+        symbol: String,
+        lotSize: Double,
+        stopLossPrice: Double? = null,
+        takeProfitPrice: Double? = null,
+        comment: String = "SideCandle"
+    ): Result<ExnessOrderResult> = executionMutex.withLock {
+        val state = _uiState.value
+        val baseUrl = state.settings.backendBaseUrl.trim()
+        if (!state.isBackendSignedIn || baseUrl.isBlank() || !state.isConnected || !state.exnessAuthenticated) {
+            val msg = "Exness API is disconnected. Open Settings → Exness Connection before placing orders."
+            setErrorBanner(msg)
+            return@withLock Result.failure(IllegalStateException(msg))
+        }
+        val sideUpper = side.trim().uppercase(Locale.US)
+        if (sideUpper != "BUY" && sideUpper != "SELL") {
+            return@withLock Result.failure(IllegalArgumentException("Invalid order side: $side"))
+        }
+        if (lotSize <= 0.0) {
+            return@withLock Result.failure(IllegalArgumentException("Lot size must be greater than 0."))
+        }
+        val mappedInstrument = ExnessSymbolMapper.toExnessInstrument(symbol, state.availableInstruments)
+        if (mappedInstrument.isBlank()) {
+            return@withLock Result.failure(IllegalArgumentException("Invalid instrument symbol: $symbol"))
+        }
+        val idempKey = ExnessIdempotencyKey.generate("ord")
+        _uiState.update { it.copy(isSubmittingOrder = true) }
+        val res = backendClient.placeOrder(
+            baseUrl = baseUrl,
+            side = sideUpper.lowercase(Locale.US),
+            instrument = mappedInstrument,
+            volume = lotSize,
+            stopLossPrice = stopLossPrice?.takeIf { it > 0.0 },
+            takeProfitPrice = takeProfitPrice?.takeIf { it > 0.0 },
+            comment = comment,
+            idempotencyKey = idempKey
+        )
+        res.onSuccess { out ->
+            val confirmed = out.ok && out.status.equals("confirmed", ignoreCase = true)
+            val newTrades = if (confirmed) _uiState.value.dailyTrades + 1 else _uiState.value.dailyTrades
+            if (confirmed) settingsStore.saveDailyCounters(newTrades, _uiState.value.dailyLossUsd)
+            _uiState.update { st ->
+                st.copy(
+                    isSubmittingOrder = false,
+                    dailyTrades = newTrades,
+                    accountState = out.accountState ?: st.accountState,
+                    openPositions = out.openPositions ?: st.openPositions,
+                    activeOrders = out.activeOrders ?: st.activeOrders,
+                    statusBanner = out.message,
+                    statusIsError = !out.ok
+                )
             }
+            appendHistory(
+                strategy = comment.ifBlank { "MANUAL" },
+                symbol = out.instrument.ifBlank { mappedInstrument },
+                side = sideUpper,
+                lot = lotSize,
+                status = out.status.uppercase(Locale.US),
+                operationId = out.positionId.ifBlank { out.operationId },
+                errorCode = out.errorCode,
+                reason = out.message
+            )
+            if (out.ok) {
+                refreshDealsHistory()
+            }
+        }.onFailure { err ->
+            val msg = ExnessSecretScrubber.scrub(err.message ?: "Order failed.")
+            _uiState.update { it.copy(isSubmittingOrder = false, statusBanner = msg, statusIsError = true) }
+            appendHistory(
+                strategy = comment.ifBlank { "MANUAL" },
+                symbol = mappedInstrument,
+                side = sideUpper,
+                lot = lotSize,
+                status = "ERROR",
+                errorCode = (err as? ExnessBackendException)?.errorCode.orEmpty(),
+                reason = msg
+            )
+        }
+        if (res.isSuccess && res.getOrNull()?.ok == false) {
+            val out = res.getOrThrow()
+            Result.failure(ExnessBackendException(400, out.errorCode, out.message.ifBlank { "Order rejected by Exness." }))
+        } else {
+            res
+        }
+    }
+
+    suspend fun closePositionSuspend(
+        positionId: String,
+        volume: Double? = null,
+        instrumentLabel: String = ""
+    ): Result<ExnessOrderResult> = executionMutex.withLock {
+        val state = _uiState.value
+        val baseUrl = state.settings.backendBaseUrl.trim()
+        if (!state.isBackendSignedIn || baseUrl.isBlank() || !state.isConnected || !state.exnessAuthenticated) {
+            val msg = "Exness API is disconnected. Cannot close position #$positionId."
+            setErrorBanner(msg)
+            return@withLock Result.failure(IllegalStateException(msg))
+        }
+        _uiState.update { it.copy(isSubmittingOrder = true) }
+        val idempKey = ExnessIdempotencyKey.generate("cls")
+        val res = backendClient.closePosition(baseUrl, positionId, volume = volume, idempotencyKey = idempKey)
+        res.onSuccess { out ->
+            _uiState.update { st ->
+                st.copy(
+                    isSubmittingOrder = false,
+                    accountState = out.accountState ?: st.accountState,
+                    openPositions = out.openPositions ?: st.openPositions,
+                    activeOrders = out.activeOrders ?: st.activeOrders,
+                    statusBanner = out.message,
+                    statusIsError = !out.ok
+                )
+            }
+            appendHistory(
+                strategy = if (volume != null) "PARTIAL_CLOSE" else "CLOSE",
+                symbol = instrumentLabel.ifBlank { out.instrument },
+                side = "CLOSE",
+                lot = volume ?: 0.0,
+                status = out.status.uppercase(Locale.US),
+                operationId = out.operationId.ifBlank { positionId },
+                errorCode = out.errorCode,
+                reason = out.message
+            )
+            if (out.ok) {
+                refreshDealsHistory()
+            }
+        }.onFailure { err ->
+            val msg = ExnessSecretScrubber.scrub(err.message ?: "Close position failed.")
+            _uiState.update { it.copy(isSubmittingOrder = false, statusBanner = msg, statusIsError = true) }
+            appendHistory("CLOSE", instrumentLabel, "CLOSE", volume ?: 0.0, "ERROR", operationId = positionId, reason = msg)
+        }
+        if (res.isSuccess && res.getOrNull()?.ok == false) {
+            val out = res.getOrThrow()
+            Result.failure(ExnessBackendException(400, out.errorCode, out.message.ifBlank { "Close rejected by Exness." }))
+        } else {
+            res
+        }
+    }
+
+    suspend fun modifyPositionSlTp(
+        positionId: String,
+        stopLossPrice: Double?,
+        takeProfitPrice: Double?,
+        instrumentLabel: String = ""
+    ): Result<ExnessOrderResult> = executionMutex.withLock {
+        val state = _uiState.value
+        val baseUrl = state.settings.backendBaseUrl.trim()
+        if (!state.isBackendSignedIn || baseUrl.isBlank() || !state.isConnected || !state.exnessAuthenticated) {
+            val msg = "Exness API is disconnected. Cannot modify SL/TP for #$positionId."
+            setErrorBanner(msg)
+            return@withLock Result.failure(IllegalStateException(msg))
+        }
+        _uiState.update { it.copy(isSubmittingOrder = true) }
+        val idempKey = ExnessIdempotencyKey.generate("mod")
+        val res = backendClient.modifyPositionSlTp(
+            baseUrl = baseUrl,
+            positionId = positionId,
+            stopLossPrice = stopLossPrice,
+            takeProfitPrice = takeProfitPrice,
+            idempotencyKey = idempKey
+        )
+        res.onSuccess { out ->
+            _uiState.update { st ->
+                st.copy(
+                    isSubmittingOrder = false,
+                    accountState = out.accountState ?: st.accountState,
+                    openPositions = out.openPositions ?: st.openPositions,
+                    activeOrders = out.activeOrders ?: st.activeOrders,
+                    statusBanner = out.message,
+                    statusIsError = !out.ok
+                )
+            }
+            appendHistory(
+                strategy = "MODIFY_SLTP",
+                symbol = instrumentLabel.ifBlank { out.instrument },
+                side = "MODIFY",
+                lot = 0.0,
+                status = out.status.uppercase(Locale.US),
+                operationId = out.operationId.ifBlank { positionId },
+                errorCode = out.errorCode,
+                reason = out.message
+            )
+        }.onFailure { err ->
+            val msg = ExnessSecretScrubber.scrub(err.message ?: "Modify SL/TP failed.")
+            _uiState.update { it.copy(isSubmittingOrder = false, statusBanner = msg, statusIsError = true) }
+            appendHistory("MODIFY_SLTP", instrumentLabel, "MODIFY", 0.0, "ERROR", operationId = positionId, reason = msg)
+        }
+        if (res.isSuccess && res.getOrNull()?.ok == false) {
+            val out = res.getOrThrow()
+            Result.failure(ExnessBackendException(400, out.errorCode, out.message.ifBlank { "Modify SL/TP rejected by Exness." }))
+        } else {
+            res
+        }
+    }
+
+    fun closePosition(position: ExnessPosition, volume: Double? = null) {
+        scope.launch {
+            closePositionSuspend(
+                positionId = position.positionId,
+                volume = volume,
+                instrumentLabel = position.instrument
+            )
         }
     }
 
@@ -565,6 +774,7 @@ class ExnessApiCoordinator(
                 delay(20_000L)
                 if (_uiState.value.isConnected) {
                     refreshBalance()
+                    refreshQuotes()
                 }
             }
         }
@@ -606,6 +816,8 @@ class ExnessApiCoordinator(
     }
 
     companion object {
+        val DEFAULT_QUOTE_SYMBOLS = listOf("XAUUSD", "BTCUSD", "ETHUSD", "EURUSD", "GBPUSD", "USDJPY")
+
         fun normalizeBaseSymbol(raw: String): String =
             raw.trim().uppercase(Locale.US).replace(Regex("[MCZ]$"), "")
     }

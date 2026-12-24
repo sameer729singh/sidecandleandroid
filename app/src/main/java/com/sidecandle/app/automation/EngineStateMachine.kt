@@ -85,7 +85,7 @@ object EngineStateMachine {
                 accepted = false,
                 newStatus = EngineStatus.STOPPED,
                 logLevel = LogLevel.CRITICAL,
-                message = "Blocked: REAL mode requires explicit double confirmation. DEMO / Paper mode is enforced by default."
+                message = "Blocked: REAL mode requires explicit double confirmation."
             )
         }
         if (!brokerReady) {
@@ -93,7 +93,7 @@ object EngineStateMachine {
                 accepted = false,
                 newStatus = EngineStatus.STOPPED,
                 logLevel = LogLevel.WARN,
-                message = "Blocked: Side Candle Paper Broker is not ready before arming automatic trading."
+                message = "Blocked: Exness API is disconnected. Open Settings → Exness Connection before arming auto-trading."
             )
         }
         if (enabledStrategiesCount <= 0) {

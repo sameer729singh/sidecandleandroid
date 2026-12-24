@@ -135,9 +135,9 @@ class AuthSessionManager(
         cachedTokens = null
         _sessionState.value = AuthSessionState.Authenticated(
             user = AuthUser(
-                userId = "local_paper_user",
+                userId = "local_offline_user",
                 email = "local@sidecandle.app",
-                fullName = "Local / Paper Trader"
+                fullName = "Offline Chart Viewer"
             ),
             backendUrl = cachedBackendUrl,
             isLocalOfflineMode = true

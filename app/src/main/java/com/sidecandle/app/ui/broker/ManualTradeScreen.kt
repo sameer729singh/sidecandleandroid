@@ -158,6 +158,8 @@ fun ManualTradeScreen(
     onCancelPendingOrder: (String) -> Unit,
     onDismissOrderFeedback: () -> Unit,
     onToggleFavorite: (symbol: String, isFavorite: Boolean) -> Unit = { _, _ -> },
+    exnessReady: Boolean = state.brokerAccount.connected,
+    exnessModeBadge: String = if (state.brokerAccount.connected) state.brokerAccount.executionMode.shortBadge else "DISCONNECTED",
     modifier: Modifier = Modifier
 ) {
     val palette = SideCandleTheme.palette
@@ -306,6 +308,58 @@ fun ManualTradeScreen(
             contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 108.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+        // 1a. Fail-Closed Disconnected Exness Guard Banner
+        if (!exnessReady) {
+            item(key = "exness_disconnected_guard_banner") {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = BearishCrimsonContainer,
+                    border = BorderStroke(1.dp, BearishCrimson.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("manual_exness_disconnected_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.WarningAmber,
+                            contentDescription = null,
+                            tint = BearishCrimson,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Exness API Disconnected",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = BearishCrimson
+                            )
+                            Text(
+                                text = "Trading is locked until connected in Settings.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Button(
+                            onClick = onOpenAccountDashboard,
+                            colors = ButtonDefaults.buttonColors(containerColor = BearishCrimson),
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("manual_open_exness_settings_btn")
+                        ) {
+                            Text("Settings", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
         // 1. Amber Max Positions / Safety Banner (matching reference mockup)
         val maxOpenAllowed = state.autoTradingConfig.maxOpenPositions.coerceAtLeast(1)
         val atMaxPositions = state.openBrokerPositions.size >= maxOpenAllowed
@@ -679,8 +733,13 @@ fun ManualTradeScreen(
                             }
                         }
 
+                        val estMarginText = if (exnessReady && account.leverage > 0 && estimate.estimatedMarginUsd > 0.0) {
+                            "$${String.format(Locale.US, "%.2f", estimate.estimatedMarginUsd)}"
+                        } else {
+                            "--"
+                        }
                         Text(
-                            text = "Est. Margin $${String.format(Locale.US, "%.2f", estimate.estimatedMarginUsd)} · ${orderType.label}",
+                            text = "Est. Margin $estMarginText · ${orderType.label}",
                             style = MaterialTheme.typography.bodySmall.tabular(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -790,8 +849,13 @@ fun ManualTradeScreen(
                                     style = MaterialTheme.typography.labelMedium,
                                     color = BullishEmerald
                                 )
+                                val riskMarginText = if (exnessReady && account.leverage > 0 && estimate.estimatedMarginUsd > 0.0) {
+                                    "$${String.format(Locale.US, "%.2f", estimate.estimatedMarginUsd)}"
+                                } else {
+                                    "--"
+                                }
                                 Text(
-                                    text = "${String.format(Locale.US, "%.2f", riskCalculatedLot)} lot • $${String.format(Locale.US, "%.2f", estimate.estimatedMarginUsd)}",
+                                    text = "${String.format(Locale.US, "%.2f", riskCalculatedLot)} lot • $riskMarginText",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontFamily = JetBrainsMonoFontFamily,
                                     fontWeight = FontWeight.Bold,
@@ -899,32 +963,32 @@ fun ManualTradeScreen(
                             }
                             Column {
                                 Text(
-                                    text = if (isLiveAcc) "Broker Account" else "Paper Account",
+                                    text = if (exnessReady) "Exness Account" else "Exness Disconnected",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = palette.textPrimary
                                 )
                                 Text(
-                                    text = if (isLiveAcc) {
-                                        "Live · $${String.format(Locale.US, "%,.2f", account.balance)}"
+                                    text = if (exnessReady) {
+                                        "$exnessModeBadge · Free $${String.format(Locale.US, "%,.2f", account.freeMargin)}"
                                     } else {
-                                        "Simulated · $${String.format(Locale.US, "%,.2f", account.balance)}"
+                                        "Tap to open Settings → Exness Connection"
                                     },
                                     style = MaterialTheme.typography.labelSmall.tabular(),
-                                    color = palette.textSecondary
+                                    color = if (exnessReady) palette.textSecondary else palette.coral
                                 )
                             }
                         }
                         Icon(
                             imageVector = Icons.Filled.AccountBalanceWallet,
-                            contentDescription = "Manage account",
+                            contentDescription = "Manage Exness account",
                             tint = palette.textMuted,
                             modifier = Modifier.size(20.dp)
                         )
                     }
                 }
 
-                // V3.0 Direction-Colored Slide to BUY / SELL Bar (active in BOTH Paper and Live modes)
+                // V3.0 Direction-Colored Slide to BUY / SELL Bar (fail-closed when Exness is disconnected)
                 val activeDirLabel = if (orderType == OrderExecutionType.MARKET) {
                     selectedDirection
                 } else if (orderType == OrderExecutionType.BUY_LIMIT || orderType == OrderExecutionType.BUY_STOP) {
@@ -935,14 +999,16 @@ fun ManualTradeScreen(
                 val isBuyDir = activeDirLabel == "BUY"
                 val slideStart = if (isBuyDir) palette.emerald else palette.coral
                 val slideEnd = if (isBuyDir) Color(0xFF10B981) else Color(0xFFF43F5E)
-                val slideLabel = if (orderType == OrderExecutionType.MARKET) {
+                val slideLabel = if (!exnessReady) {
+                    "Connect Exness in Settings to Trade"
+                } else if (orderType == OrderExecutionType.MARKET) {
                     "Slide to $activeDirLabel ${String.format(Locale.US, "%.2f", lotValue)} $activeSymbol"
                 } else {
                     "Slide to $activeDirLabel (${orderType.label})"
                 }
                 SlideToPlaceTradePill(
                     label = slideLabel,
-                    enabled = !state.isSubmittingManualOrder && !state.tradingLock.emergencyStopActive,
+                    enabled = exnessReady && !state.isSubmittingManualOrder && !state.tradingLock.emergencyStopActive,
                     isSubmitting = state.isSubmittingManualOrder,
                     confirmedLabel = if (autoProtectWithHedgeBot && orderType == OrderExecutionType.MARKET) "Protected Order Sent" else "Order Sent",
                     accentStart = slideStart,
@@ -1044,7 +1110,12 @@ fun ManualTradeScreen(
                         modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        KeyValueRow("Estimated Margin", "$${String.format(Locale.US, "%.2f", estimate.estimatedMarginUsd)} USD", DiagnosticCyan)
+                        val advMarginText = if (exnessReady && account.leverage > 0 && estimate.estimatedMarginUsd > 0.0) {
+                            "$${String.format(Locale.US, "%.2f", estimate.estimatedMarginUsd)} USD"
+                        } else {
+                            "--"
+                        }
+                        KeyValueRow("Estimated Margin", advMarginText, DiagnosticCyan)
                         estimate.estimatedTpPnlUsd?.let {
                             KeyValueRow("Est. P/L at TP", String.format(Locale.US, "%+.2f USD", it), if (it >= 0) BullishEmerald else BearishCrimson)
                         }
@@ -1094,7 +1165,7 @@ fun ManualTradeScreen(
                     EmptyStateCard(
                         icon = Icons.AutoMirrored.Filled.TrendingUp,
                         title = "No open trades",
-                        description = "Tap BUY or SELL above to open a simulated paper trade on live market prices.",
+                        description = "Slide BUY or SELL above to execute directly through the connected Exness API.",
                         accentColor = BullishEmerald
                     )
                 }

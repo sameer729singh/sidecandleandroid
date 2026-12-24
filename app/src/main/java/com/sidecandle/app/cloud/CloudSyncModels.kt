@@ -57,7 +57,7 @@ data class TradingBotCloud(
     val instrumentsCsv: String = "XAUUSD",
     val timeframe: String = "5m",
     val code: String = "",
-    val executionMode: String = "PAPER_TRADING",
+    val executionMode: String = "ALERT_ONLY",
     val lotSize: Double = 0.05,
     val stopLossPoints: Double = 250.0,
     val takeProfitPoints: Double = 500.0,

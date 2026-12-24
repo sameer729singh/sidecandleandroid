@@ -298,28 +298,31 @@ fun SoftPillBadge(
 }
 
 /**
- * Zero-mistake Live vs Paper status pill shown in top headers.
+ * Live Exness connection status pill shown in top headers:
+ * EXNESS DEMO (emerald), EXNESS LIVE (royal blue), or DISCONNECTED (coral).
  */
 @Composable
 fun ModeStatusPill(
-    isLiveMode: Boolean,
+    exnessMode: com.sidecandle.app.exnessapi.ExnessAccountMode,
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null
 ) {
     val palette = SideCandleTheme.palette
-    val bg = if (isLiveMode) palette.emeraldSoft else palette.paperBlueSoft
-    val fg = if (isLiveMode) palette.emerald else palette.paperBlue
-    val label = if (isLiveMode) "LIVE" else "PAPER"
+    val (bg, fg) = when (exnessMode) {
+        com.sidecandle.app.exnessapi.ExnessAccountMode.DEMO -> palette.emeraldSoft to palette.emerald
+        com.sidecandle.app.exnessapi.ExnessAccountMode.LIVE -> palette.royalBlue.copy(alpha = 0.16f) to palette.royalBlue
+        com.sidecandle.app.exnessapi.ExnessAccountMode.DISCONNECTED -> palette.coralSoft to palette.coral
+    }
     val pill = @Composable {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
         ) {
-            RadarPulseDot(color = fg, dotSize = 6.dp, active = isLiveMode)
+            RadarPulseDot(color = fg, dotSize = 6.dp, active = exnessMode.isConnected)
             Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.6.sp),
+                text = exnessMode.badgeLabel,
+                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.5.sp),
                 fontWeight = FontWeight.Bold,
                 color = fg,
                 maxLines = 1
@@ -344,8 +347,22 @@ fun ModeStatusPill(
     }
 }
 
+@Composable
+fun ModeStatusPill(
+    isLiveMode: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null
+) {
+    ModeStatusPill(
+        exnessMode = if (isLiveMode) com.sidecandle.app.exnessapi.ExnessAccountMode.LIVE
+        else com.sidecandle.app.exnessapi.ExnessAccountMode.DISCONNECTED,
+        modifier = modifier,
+        onClick = onClick
+    )
+}
+
 /**
- * Slim Paper-mode edge strip at the very top of the viewport so Paper and Live are unmistakable.
+ * Slim top edge indicator reflecting Exness API status (coral when disconnected).
  */
 @Composable
 fun PaperModeTopStrip(
@@ -358,7 +375,7 @@ fun PaperModeTopStrip(
         modifier = modifier
             .fillMaxWidth()
             .height(3.dp)
-            .background(palette.paperBlue)
+            .background(palette.coral)
     )
 }
 

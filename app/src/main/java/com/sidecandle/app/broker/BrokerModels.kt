@@ -8,14 +8,14 @@ enum class BrokerExecutionMode(
     val shortBadge: String,
     val description: String
 ) {
-    PAPER_SIMULATION(
-        displayName = "Side Candle Paper Broker",
-        shortBadge = "PAPER BROKER",
-        description = "Simulated trading execution powered by Side Candle's live chart market-price feed."
+    EXNESS_API(
+        displayName = "Exness API",
+        shortBadge = "EXNESS API",
+        description = "Unified live/demo trading execution via Side Candle's FastAPI Exness Gateway."
     );
 
     companion object {
-        fun fromRaw(raw: String?): BrokerExecutionMode = PAPER_SIMULATION
+        fun fromRaw(raw: String?): BrokerExecutionMode = EXNESS_API
     }
 }
 
@@ -27,17 +27,17 @@ enum class AutoTradingExecutionMode(
     ALERT_ONLY(
         label = "Alert Only",
         badge = "ALERT ONLY",
-        description = "Monitors charts and raises full-screen signals without opening paper trades."
+        description = "Monitors charts and raises full-screen signals without placing Exness orders."
     ),
     MANUAL_APPROVAL(
         label = "Manual Approval",
         badge = "MANUAL APPROVAL",
-        description = "Shows full-screen signal alert and waits for you to tap APPROVE TRADE before opening in Side Candle Broker."
+        description = "Shows full-screen signal alert and waits for you to tap APPROVE TRADE before sending to Exness API."
     ),
     AUTOMATIC_EXECUTION(
         label = "Automatic Execution",
         badge = "AUTO EXECUTE",
-        description = "Executes validated strategy signals automatically in Side Candle Paper Broker once live quotes and risk checks pass."
+        description = "Executes validated strategy signals directly via the connected Exness API once risk checks pass."
     );
 
     companion object {
@@ -131,31 +131,31 @@ data class BotActivityEvent(
 )
 
 data class BrokerAccountSnapshot(
-    val accountId: String = "SC-PAPER-001",
-    val accountName: String = "Side Candle Paper Account",
-    val executionMode: BrokerExecutionMode = BrokerExecutionMode.PAPER_SIMULATION,
+    val accountId: String = "",
+    val accountName: String = "Exness Disconnected",
+    val executionMode: BrokerExecutionMode = BrokerExecutionMode.EXNESS_API,
     val accountMode: AccountMode = AccountMode.DEMO,
     val currency: String = "USD",
-    val initialBalance: Double = 10_000.0,
-    val balance: Double = 10_000.0,
-    val equity: Double = 10_000.0,
+    val initialBalance: Double = 0.0,
+    val balance: Double = 0.0,
+    val equity: Double = 0.0,
     val usedMargin: Double = 0.0,
-    val freeMargin: Double = 10_000.0,
-    val availableMargin: Double = 10_000.0,
+    val freeMargin: Double = 0.0,
+    val availableMargin: Double = 0.0,
     val marginLevel: Double? = null,
-    val leverage: Int = 200,
+    val leverage: Int = 0,
     val floatingPnlUsd: Double = 0.0,
     val closedPnlUsd: Double = 0.0,
     val openPositionsCount: Int = 0,
     val pendingOrdersCount: Int = 0,
-    val connected: Boolean = true,
-    val statusMessage: String = "Side Candle Paper Broker active • Simulated execution on live chart prices",
-    val lastSyncedEpochMs: Long = System.currentTimeMillis(),
+    val connected: Boolean = false,
+    val statusMessage: String = "Exness API disconnected — open Settings → Exness Connection",
+    val lastSyncedEpochMs: Long = 0L,
     val availableInstruments: List<String> = DEFAULT_INSTRUMENTS
 ) {
     companion object {
         val DEFAULT_INSTRUMENTS = listOf(
-            "XAUUSD", "BTCUSDT", "ETHUSDT", "EURUSD", "GBPUSD", "USDJPY", "US30", "NAS100"
+            "XAUUSD", "BTCUSD", "ETHUSD", "EURUSD", "GBPUSD", "USDJPY", "US30", "USTEC"
         )
     }
 }
@@ -200,7 +200,7 @@ data class BrokerOrderRequest(
     val takeProfit: Double?,
     val strategyName: String,
     val reason: String,
-    val accountId: String = "SC-PAPER-001",
+    val accountId: String = "",
     val accountMode: AccountMode = AccountMode.DEMO,
     val comment: String = "SideCandle",
     val orderType: OrderExecutionType = OrderExecutionType.MARKET,
@@ -261,5 +261,5 @@ data class BrokerBackendStatus(
     val configured: Boolean = false,
     val connected: Boolean = false,
     val serverUrl: String = "",
-    val statusMessage: String = "Running natively on-device (no external server required)"
+    val statusMessage: String = "Configure FastAPI backend in Settings → Exness Connection"
 )

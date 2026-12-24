@@ -26,7 +26,7 @@ data class BrokerHeartbeatState(
     val consecutiveFailures: Int = 0,
     val lastSuccessEpochMs: Long? = null,
     val lastError: String? = null,
-    val endpointLabel: String = "Local Paper"
+    val endpointLabel: String = "Exness Offline"
 ) {
     val isHighLatency: Boolean get() = status == BrokerHeartbeatStatus.HIGH_LATENCY
     val isDisconnected: Boolean get() = status == BrokerHeartbeatStatus.DISCONNECTED
@@ -85,12 +85,12 @@ class BrokerHeartbeatMonitor(
                 latencyMs = null,
                 consecutiveFailures = 0,
                 lastError = null,
-                endpointLabel = "Paper Engine"
+                endpointLabel = "Exness Offline"
             )
             return
         }
 
-        val targetUrl = "$rawUrl/status"
+        val targetUrl = "$rawUrl/health"
         val startNanos = System.nanoTime()
         val result = runCatching {
             val req = Request.Builder()

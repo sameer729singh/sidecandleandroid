@@ -41,7 +41,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,10 +91,18 @@ fun HomeDashboardScreen(
     onOpenHedgeBot: () -> Unit,
     onOpenOpenTrades: () -> Unit,
     onOpenAlerts: () -> Unit,
+    exnessTradingRepository: com.sidecandle.app.exnessapi.ExnessTradingRepository? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = SideCandleTheme.palette
     val account = state.brokerAccount
+    val exnessState = exnessTradingRepository?.let { repo ->
+        val collected by repo.state.collectAsStateWithLifecycle()
+        collected
+    }
+    val exnessMode = exnessState?.accountMode
+        ?: if (account.connected) com.sidecandle.app.exnessapi.ExnessAccountMode.DEMO
+        else com.sidecandle.app.exnessapi.ExnessAccountMode.DISCONNECTED
     val activeBasket = state.hedgeBotState.activeBasket
 
     val (displayName, firstName, initials) = remember(userDisplayName, userEmail) {
@@ -120,69 +130,54 @@ fun HomeDashboardScreen(
         "$period, $firstName"
     }
 
-    val todayPnl = remember(state.brokerAccount.floatingPnlUsd, state.closedBrokerPositions) {
-        val today = java.time.LocalDate.now(java.time.ZoneId.systemDefault())
-        val realizedToday = state.closedBrokerPositions
-            .filter { pos ->
-                val ts = pos.closedAtEpochMs ?: pos.updatedAtEpochMs
-                java.time.Instant.ofEpochMilli(ts).atZone(java.time.ZoneId.systemDefault()).toLocalDate() == today
-            }
-            .sumOf { it.realizedPnlUsd ?: 0.0 }
-        realizedToday + state.brokerAccount.floatingPnlUsd
+    val todayPnl = remember(exnessState?.dealsHistory, state.brokerAccount.floatingPnlUsd, state.closedBrokerPositions) {
+        if (exnessTradingRepository != null && exnessMode.isConnected) {
+            exnessTradingRepository.computeTodayDealsPnl() + (exnessState?.accountState?.unrealizedPnlDouble ?: 0.0)
+        } else {
+            0.0
+        }
     }
 
-    val recentRows = remember(state.openBrokerPositions, state.closedBrokerPositions, state.closedHedgeBaskets) {
+    val recentRows = remember(exnessState?.dealsHistory, exnessState?.openPositions, activeBasket) {
         val list = mutableListOf<HomeActivityRow>()
-        // Prioritize active hedged basket
         activeBasket?.let { b ->
             list.add(
                 HomeActivityRow(
                     id = "active_${b.basketId}",
                     symbol = b.symbol,
-                    subtitle = "Basket",
+                    subtitle = "Hedge Basket",
                     pnlUsd = b.netBasketPnlUsd
                 )
             )
         }
-        state.openBrokerPositions
-            .filter { it.basketId.isNullOrBlank() }
-            .take(3)
-            .forEach { pos ->
-                val shortLabel = when {
-                    pos.strategyName.contains("Heikin", ignoreCase = true) -> "Scalper"
-                    pos.origin.equals("MANUAL", ignoreCase = true) -> "Manual"
-                    else -> pos.strategyName.take(12).ifBlank { "Open" }
-                }
-                list.add(HomeActivityRow("open_${pos.id}", pos.symbol, shortLabel, pos.floatingPnlUsd))
-            }
-        state.closedBrokerPositions.take(5).forEach { pos ->
+        exnessState?.openPositions?.take(3)?.forEach { pos ->
             list.add(
                 HomeActivityRow(
-                    id = "closed_${pos.id}",
-                    symbol = pos.symbol,
-                    subtitle = if (!pos.basketId.isNullOrBlank()) "Basket" else "Closed",
-                    pnlUsd = pos.realizedPnlUsd ?: 0.0
+                    id = "ex_open_${pos.positionId}",
+                    symbol = pos.instrument,
+                    subtitle = "${pos.direction.uppercase(Locale.US)} ${pos.volume}",
+                    pnlUsd = pos.profit.toDoubleOrNull() ?: 0.0
+                )
+            )
+        }
+        exnessState?.dealsHistory?.take(5)?.forEach { deal ->
+            list.add(
+                HomeActivityRow(
+                    id = "ex_deal_${deal.dealId}",
+                    symbol = deal.instrument.ifBlank { "--" },
+                    subtitle = "Deal · ${deal.side.uppercase(Locale.US)}",
+                    pnlUsd = deal.profit.toDoubleOrNull() ?: 0.0
                 )
             )
         }
         list.take(5)
     }
 
-    val balanceSpark = remember(state.closedBrokerPositions, account.equity) {
-        val tail = state.closedBrokerPositions
-            .sortedBy { it.closedAtEpochMs ?: it.updatedAtEpochMs }
-            .takeLast(7)
-        if (tail.size >= 2) {
-            var running = account.equity - tail.sumOf { it.realizedPnlUsd ?: 0.0 }
-            val pts = mutableListOf(running)
-            tail.forEach { pos ->
-                running += (pos.realizedPnlUsd ?: 0.0)
-                pts.add(running)
-            }
-            pts
+    val balanceSpark = remember(exnessState?.dealsHistory, account.equity, exnessMode) {
+        if (exnessTradingRepository != null && exnessMode.isConnected) {
+            exnessTradingRepository.computeEquitySparkline()
         } else {
-            val base = account.equity
-            listOf(base - 4.2, base - 2.1, base - 3.0, base - 0.8, base + 0.5, base)
+            emptyList()
         }
     }
 
@@ -241,7 +236,7 @@ fun HomeDashboardScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            ModeStatusPill(isLiveMode = isLiveMode)
+                            ModeStatusPill(exnessMode = exnessMode, onClick = onOpenSettings)
                         }
                         Text(
                             text = greeting,
@@ -287,20 +282,34 @@ fun HomeDashboardScreen(
                             color = palette.textSecondary,
                             fontWeight = FontWeight.Medium
                         )
-                        SplitCurrencyText(
-                            amountUsd = account.equity,
-                            wholeSizeSp = 32f,
-                            decimalSizeSp = 18f,
-                            wholeColor = palette.textPrimary,
-                            decimalColor = palette.textMuted
-                        )
-                        val isPos = todayPnl >= 0.0
-                        val deltaStr = "${if (isPos) "↗ +" else "↘ -"}$${String.format(Locale.US, "%,.2f", abs(todayPnl))} today"
-                        SoftPillBadge(
-                            text = deltaStr,
-                            contentColor = if (isPos) palette.emerald else palette.coral,
-                            containerColor = if (isPos) palette.emeraldSoft else palette.coralSoft
-                        )
+                        if (exnessMode.isConnected) {
+                            SplitCurrencyText(
+                                amountUsd = account.equity,
+                                wholeSizeSp = 32f,
+                                decimalSizeSp = 18f,
+                                wholeColor = palette.textPrimary,
+                                decimalColor = palette.textMuted
+                            )
+                            val isPos = todayPnl >= 0.0
+                            val deltaStr = "${if (isPos) "↗ +" else "↘ -"}$${String.format(Locale.US, "%,.2f", abs(todayPnl))} today"
+                            SoftPillBadge(
+                                text = deltaStr,
+                                contentColor = if (isPos) palette.emerald else palette.coral,
+                                containerColor = if (isPos) palette.emeraldSoft else palette.coralSoft
+                            )
+                        } else {
+                            Text(
+                                text = "--",
+                                style = MaterialTheme.typography.displaySmall.copy(fontSize = 32.sp).tabular(),
+                                fontWeight = FontWeight.Bold,
+                                color = palette.textMuted
+                            )
+                            SoftPillBadge(
+                                text = "Connect Exness in Settings",
+                                contentColor = palette.coral,
+                                containerColor = palette.coralSoft
+                            )
+                        }
                     }
                     MiniSparkline(
                         values = balanceSpark,
@@ -442,8 +451,14 @@ fun HomeDashboardScreen(
                             shape = CircleShape,
                             color = Color.White.copy(alpha = 0.14f)
                         ) {
+                            val exQuote = exnessTradingRepository?.quoteFor(snap.symbol)
+                            val badgeText = when {
+                                exnessMode.isConnected && exQuote != null -> "Spread ${exQuote.spreadPoints} pts"
+                                exnessMode.isConnected -> exnessMode.badgeLabel
+                                else -> "Exness Offline"
+                            }
                             Text(
-                                text = if (isLiveMode) "Live Feed" else "Paper Safe",
+                                text = badgeText,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)

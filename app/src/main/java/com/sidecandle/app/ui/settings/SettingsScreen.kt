@@ -126,6 +126,7 @@ fun SettingsScreen(
     newsFilterBufferMinutes: Int = 15,
     onToggleNewsFilter: (Boolean) -> Unit = {},
     onChangeNewsFilterBufferMinutes: (Int) -> Unit = {},
+    exnessTradingRepository: com.sidecandle.app.exnessapi.ExnessTradingRepository? = null,
     modifier: Modifier = Modifier
 ) {
     val prefs = state.preferences
@@ -468,14 +469,19 @@ fun SettingsScreen(
             }
         }
 
-        // 1. Trading & Account Group Label + Grouped Card
+        // 1. Trading & Account Group Label + Consolidated Exness Connection Section
         item(key = "settings_trading_label") {
             Text(
-                text = "Trading & Account",
+                text = "Exness Trading & Account",
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 4.dp, top = 4.dp)
             )
+        }
+        if (exnessTradingRepository != null) {
+            item(key = "settings_exness_connection_section") {
+                ExnessConnectionSettingsSection(repository = exnessTradingRepository)
+            }
         }
         item(key = "settings_trading_group") {
             Surface(
@@ -486,57 +492,15 @@ fun SettingsScreen(
             ) {
                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
                     SettingsRowItem(
-                        title = "Paper Account",
+                        title = "Exness Account Summary",
                         icon = Icons.Outlined.AccountBalanceWallet,
                         iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
                         showIconBackground = false,
-                        trailingText = "$${String.format(Locale.US, "%,.0f", broker.balance)}",
-                        trailingColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        trailingText = if (broker.connected) "$${String.format(Locale.US, "%,.2f", broker.balance)}" else "Offline",
+                        trailingColor = if (broker.connected) BullishEmerald else BearishCrimson,
                         onClick = onOpenBrokerAccount,
                         modifier = Modifier.testTag("settings_open_broker_account_button")
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), thickness = 0.8.dp)
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 56.dp)
-                            .clickable(onClick = onOpenExnessBroker)
-                            .padding(horizontal = 4.dp, vertical = 6.dp)
-                            .testTag("settings_open_exness_button"),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Security,
-                                    contentDescription = "Trade with Exness (Demo)",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(21.dp)
-                                )
-                            }
-                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(
-                                    text = "Trade with Exness (Demo)",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "Local PC Playwright companion · Signal bridge",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), thickness = 0.8.dp)
 
                     Row(
@@ -567,12 +531,12 @@ fun SettingsScreen(
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(
-                                    text = "Exness Demo (Read-Only)",
+                                    text = "Exness Demo (Read-Only JSON)",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "Render server.js · Account, Instruments & Chart",
+                                    text = "Diagnostic viewer · Account, Instruments & Chart",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

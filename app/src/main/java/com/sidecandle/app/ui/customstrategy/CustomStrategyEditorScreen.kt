@@ -144,7 +144,7 @@ fun CustomStrategyEditorScreen(
     }
     var executionMode by rememberSaveable(existingStrategy?.id) {
         mutableStateOf(
-            StrategyExecutionMode.fromRaw(existingStrategy?.executionMode ?: StrategyExecutionMode.PAPER_TRADING.name)
+            StrategyExecutionMode.fromRaw(existingStrategy?.executionMode ?: StrategyExecutionMode.ALERT_ONLY.name)
         )
     }
     var liveModeConfirmed by rememberSaveable(existingStrategy?.id) {
@@ -500,7 +500,6 @@ fun CustomStrategyEditorScreen(
                                     val selected = executionMode == modeOpt
                                     val (bg, fg) = when (modeOpt) {
                                         StrategyExecutionMode.ALERT_ONLY -> DiagnosticCyanContainer to DiagnosticCyan
-                                        StrategyExecutionMode.PAPER_TRADING -> GoldAmberContainer to GoldAmber
                                         StrategyExecutionMode.LIVE_TRADING -> BearishCrimsonContainer to BearishCrimson
                                     }
                                     FilterChip(

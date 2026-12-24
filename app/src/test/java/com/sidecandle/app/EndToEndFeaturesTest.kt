@@ -275,7 +275,7 @@ class EndToEndFeaturesTest {
             floatingPnlUsd = 0.0,
             realizedPnlUsd = null,
             strategyName = "Gold EMA",
-            executionMethod = BrokerExecutionMode.PAPER_SIMULATION.name,
+            executionMethod = BrokerExecutionMode.EXNESS_API.name,
             accountMode = "DEMO",
             executionStatus = "OPEN",
             openedAtEpochMs = now - 60_000L,
@@ -428,7 +428,7 @@ def strategy(data):
             takeProfit = 2665.00,
             strategyName = "Manual • Buy Limit",
             reason = "Manual Buy Limit submitted",
-            accountId = "SC-PAPER-001",
+            accountId = "EX-DEMO-001",
             accountMode = AccountMode.DEMO,
             orderType = OrderExecutionType.BUY_LIMIT,
             origin = TradeOrigin.MANUAL

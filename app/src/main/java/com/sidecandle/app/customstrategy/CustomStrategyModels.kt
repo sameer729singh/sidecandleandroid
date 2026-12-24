@@ -19,22 +19,20 @@ enum class StrategyExecutionMode(val label: String, val badge: String, val descr
     ALERT_ONLY(
         label = "Alert Only",
         badge = "ALERT ONLY",
-        description = "Evaluates market conditions and fires full-screen/voice alerts without placing orders."
-    ),
-    PAPER_TRADING(
-        label = "Paper Trading",
-        badge = "PAPER",
-        description = "Simulates virtual fills with configured SL/TP and tracks paper P/L without touching any real broker."
+        description = "Evaluates market conditions and fires full-screen/voice alerts without placing Exness orders."
     ),
     LIVE_TRADING(
-        label = "Live Trading",
-        badge = "LIVE",
-        description = "Requires explicit user confirmation, broker authorization, and Risk Manager approval before any order."
+        label = "Exness Auto-Trade",
+        badge = "EXNESS API",
+        description = "Executes validated signals directly through the connected Exness API account."
     );
 
     companion object {
-        fun fromRaw(raw: String): StrategyExecutionMode =
-            runCatching { valueOf(raw.uppercase(Locale.US)) }.getOrDefault(PAPER_TRADING)
+        fun fromRaw(raw: String): StrategyExecutionMode = when (raw.trim().uppercase(Locale.US)) {
+            "LIVE_TRADING", "EXNESS_API" -> LIVE_TRADING
+            "ALERT_ONLY", "PAPER_TRADING" -> ALERT_ONLY
+            else -> ALERT_ONLY
+        }
     }
 }
 
@@ -202,10 +200,10 @@ data class BotTickSnapshot(
 )
 
 data class BotAccountSnapshot(
-    val balance: Double = 10_000.0,
-    val equity: Double = 10_000.0,
+    val balance: Double = 0.0,
+    val equity: Double = 0.0,
     val margin: Double = 0.0,
-    val freeMargin: Double = 10_000.0,
+    val freeMargin: Double = 0.0,
     val floatingPnl: Double = 0.0
 )
 

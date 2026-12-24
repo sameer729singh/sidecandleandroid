@@ -326,6 +326,13 @@ def test_full_exness_flow_with_native_jwt_auth() -> None:
             return httpx.Response(202, json={"operation_id": f"900{op_counter['n']}", "status": "accepted"})
         if "/positions/555001" in req.url.path and req.method == "DELETE":
             return httpx.Response(202, json={"operation_id": "9099", "status": "accepted"})
+        if "/positions/555001" in req.url.path and req.method == "PATCH":
+            return httpx.Response(202, json={"operation_id": "9100", "status": "accepted"})
+        if req.url.path.endswith("/quotes"):
+            return httpx.Response(
+                200,
+                json={"quotes": [{"instrument": "XAUUSDm", "bid": "2650.10", "ask": "2650.35", "spread_points": "25.0"}]},
+            )
         if "/operations/" in req.url.path:
             return httpx.Response(200, json={"operation_id": req.url.path.split("/")[-1], "status": "confirmed"})
         if req.url.path.endswith("/deals"):
@@ -367,6 +374,19 @@ def test_full_exness_flow_with_native_jwt_auth() -> None:
     )
     assert cls.status_code == 200
     assert cls.json()["status"] == "confirmed"
+
+    mod = client.patch(
+        "/api/v1/exness/positions/555001",
+        headers=auth_headers,
+        json={"stop_loss_price": 2640.0, "take_profit_price": 2670.0, "idempotency_key": "idem-mod-test-001"},
+    )
+    assert mod.status_code == 200
+    assert mod.json()["status"] == "confirmed"
+
+    quotes = client.get("/api/v1/exness/quotes?instruments=XAUUSD", headers=auth_headers)
+    assert quotes.status_code == 200
+    assert quotes.json()["count"] == 1
+    assert quotes.json()["items"][0]["bid"] == "2650.10"
 
     assert client.get("/api/v1/exness/deals?limit=10", headers=auth_headers).json()["count"] == 1
     assert client.get("/api/v1/exness/diagnostics", headers=auth_headers).json()["ok"] is True

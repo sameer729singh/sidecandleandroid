@@ -98,6 +98,49 @@ class ExnessBackendClient(
             .mapCatching { parseOrderResult(JSONObject(it)) }
     }
 
+    suspend fun modifyPositionSlTp(
+        baseUrl: String,
+        positionId: String,
+        stopLossPrice: Double?,
+        takeProfitPrice: Double?,
+        idempotencyKey: String
+    ): Result<ExnessOrderResult> = withContext(Dispatchers.IO) {
+        val payload = JSONObject().put("idempotency_key", idempotencyKey)
+        if (stopLossPrice != null) payload.put("stop_loss_price", stopLossPrice.coerceAtLeast(0.0))
+        if (takeProfitPrice != null) payload.put("take_profit_price", takeProfitPrice.coerceAtLeast(0.0))
+        executeAuthenticated(baseUrl, "PATCH", "/api/v1/exness/positions/${positionId.trim()}", payload)
+            .mapCatching { parseOrderResult(JSONObject(it)) }
+    }
+
+    suspend fun getQuotes(baseUrl: String, instruments: List<String>): Result<List<ExnessQuote>> =
+        withContext(Dispatchers.IO) {
+            val cleaned = instruments.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(25)
+            if (cleaned.isEmpty()) return@withContext Result.success(emptyList())
+            val joined = cleaned.joinToString(",")
+            executeAuthenticated(baseUrl, "GET", "/api/v1/exness/quotes?instruments=$joined", null)
+                .mapCatching { body ->
+                    val arr = JSONObject(body).optJSONArray("items") ?: JSONArray()
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val inst = o.optString("instrument").trim()
+                            val bid = o.optString("bid").trim()
+                            val ask = o.optString("ask").trim()
+                            if (inst.isEmpty() || bid.isEmpty() || ask.isEmpty()) continue
+                            add(
+                                ExnessQuote(
+                                    instrument = inst,
+                                    bid = bid,
+                                    ask = ask,
+                                    spreadPoints = o.optString("spread_points", "0"),
+                                    timestampMs = o.optLong("timestamp_ms", System.currentTimeMillis())
+                                )
+                            )
+                        }
+                    }
+                }
+        }
+
     suspend fun getDeals(baseUrl: String, limit: Int = 50): Result<List<ExnessDealItem>> =
         withContext(Dispatchers.IO) {
             val clamped = limit.coerceIn(1, 200)
@@ -175,11 +218,16 @@ class ExnessBackendClient(
             .header("Authorization", "Bearer $token")
             .header("Accept", "application/json")
 
-        if (method == "POST") {
-            val bytes = (jsonBody?.toString() ?: "{}").toByteArray(StandardCharsets.UTF_8)
-            reqBuilder.post(bytes.toRequestBody(JSON_MEDIA_TYPE))
-        } else {
-            reqBuilder.get()
+        when (method.uppercase(Locale.US)) {
+            "POST" -> {
+                val bytes = (jsonBody?.toString() ?: "{}").toByteArray(StandardCharsets.UTF_8)
+                reqBuilder.post(bytes.toRequestBody(JSON_MEDIA_TYPE))
+            }
+            "PATCH" -> {
+                val bytes = (jsonBody?.toString() ?: "{}").toByteArray(StandardCharsets.UTF_8)
+                reqBuilder.patch(bytes.toRequestBody(JSON_MEDIA_TYPE))
+            }
+            else -> reqBuilder.get()
         }
 
         httpClient.newCall(reqBuilder.build()).execute().use { response ->
@@ -273,6 +321,7 @@ class ExnessBackendClient(
             ok = j.optBoolean("ok", false),
             status = j.optString("status", "failed"),
             operationId = j.optString("operation_id"),
+            positionId = j.optString("position_id"),
             idempotencyKey = j.optString("idempotency_key"),
             instrument = j.optString("instrument"),
             side = j.optString("side"),
@@ -285,12 +334,23 @@ class ExnessBackendClient(
         )
     }
 
-    private fun parseAccountState(j: JSONObject): ExnessAccountState = ExnessAccountState(
-        balance = j.optString("balance", "0.00"),
-        equity = j.optString("equity", "0.00"),
-        usedMargin = j.optString("used_margin", "0.00"),
-        unrealizedPnl = j.optString("unrealized_pnl", "0.00")
-    )
+    private fun parseAccountState(j: JSONObject): ExnessAccountState {
+        val bal = j.optString("balance", "0.00")
+        val eq = j.optString("equity", "0.00")
+        val used = j.optString("used_margin", "0.00")
+        val rawFree = j.optString("free_margin", "")
+        val free = rawFree.ifBlank {
+            val computed = ((eq.toDoubleOrNull() ?: 0.0) - (used.toDoubleOrNull() ?: 0.0)).coerceAtLeast(0.0)
+            String.format(Locale.US, "%.2f", computed)
+        }
+        return ExnessAccountState(
+            balance = bal,
+            equity = eq,
+            usedMargin = used,
+            freeMargin = free,
+            unrealizedPnl = j.optString("unrealized_pnl", "0.00")
+        )
+    }
 
     private fun parsePositions(arr: JSONArray?): List<ExnessPosition> {
         if (arr == null) return emptyList()

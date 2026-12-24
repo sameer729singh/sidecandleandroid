@@ -246,7 +246,7 @@ internal fun HedgeBotHeroCard(
                     border = BorderStroke(1.dp, if (isLiveMode) HbEmerald.copy(alpha = 0.42f) else HbPaperBlue.copy(alpha = 0.42f))
                 ) {
                     Text(
-                        text = if (isLiveMode) "LIVE · HEDGING" else "PAPER · HEDGING",
+                        text = if (isLiveMode) "LIVE · HEDGING" else "DEMO · HEDGING",
                         style = MaterialTheme.typography.labelSmall.tabular(),
                         fontWeight = FontWeight.SemiBold,
                         color = if (isLiveMode) HbEmerald else HbPaperBlue,

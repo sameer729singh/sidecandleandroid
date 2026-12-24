@@ -285,10 +285,7 @@ class CustomStrategyRuntimeCoordinator(
                     if (now - last < 1_200L) continue
                     lastTickDispatchMs[throttleKey] = now
 
-                    // Check Trailing Stop, Breakeven, and SL/TP hits on open paper trades for ALL bot languages immediately
-                    if (StrategyExecutionMode.fromRaw(bot.executionMode) == StrategyExecutionMode.PAPER_TRADING) {
-                        checkOpenPaperTrades(bot, normSym, price, now)
-                    }
+                    // Paper SL/TP simulation removed — Exness server manages all SL/TP on real positions.
 
                     if (StrategyLanguage.fromRaw(bot.language) != StrategyLanguage.PYTHON_MT5_BOT) continue
                     if (!bot.code.contains("def on_tick")) continue
@@ -520,9 +517,6 @@ class CustomStrategyRuntimeCoordinator(
         onSignalEmitted: ((strategyName: String, direction: String, price: Double, reason: String) -> Unit)? = null
     ) {
         val mode = StrategyExecutionMode.fromRaw(strategy.executionMode)
-        if (mode == StrategyExecutionMode.PAPER_TRADING) {
-            checkOpenPaperTrades(strategy, symbol, latestPrice, nowMillis)
-        }
 
         // Auto-hydrate MT5 bot state via on_init() if memory cache was cleared (e.g. after app restart or phone reboot)
         if (event != BotLifecycleEvent.ON_INIT &&
@@ -713,59 +707,6 @@ class CustomStrategyRuntimeCoordinator(
                                 takeProfitPrice = action.tp,
                                 executionModeLabel = mode.label
                             )
-                        }
-                        StrategyExecutionMode.PAPER_TRADING -> {
-                            repository.savePaperTrade(
-                                PaperTradeEntity(
-                                    strategyId = strategy.id,
-                                    strategyName = strategy.name,
-                                    symbol = actionSym,
-                                    timeframe = timeframe,
-                                    direction = dir,
-                                    entryPrice = fillPrice,
-                                    lotSize = action.lot,
-                                    stopLossPrice = action.sl,
-                                    takeProfitPrice = action.tp,
-                                    reason = lastActionReason,
-                                    status = "OPEN",
-                                    openedAtEpochMs = nowMillis
-                                )
-                            )
-                            onBotPaperPortfolioChanged?.invoke()
-                            repository.appendCustomStrategyLog(
-                                CustomStrategyLogEntity(
-                                    strategyId = strategy.id,
-                                    strategyName = strategy.name,
-                                    level = "SIGNAL",
-                                    instrument = actionSym,
-                                    timeframe = timeframe,
-                                    signal = dir,
-                                    message = "PAPER $dir ${action.lot} lot @ ${SmartAlertEngine.formatPrice(fillPrice)}" +
-                                        (action.sl?.let { " | SL ${SmartAlertEngine.formatPrice(it)}" } ?: "") +
-                                        (action.tp?.let { " | TP ${SmartAlertEngine.formatPrice(it)}" } ?: ""),
-                                    durationMs = exec.durationMs,
-                                    instructionsExecuted = exec.instructionsExecuted,
-                                    timestampEpochMs = nowMillis
-                                )
-                            )
-                            if (strategy.notifyOnTradeFill) {
-                                val openDetail = "Opened $dir ${action.lot} lot @ ${SmartAlertEngine.formatPrice(fillPrice)}" +
-                                    (action.sl?.let { " • SL ${SmartAlertEngine.formatPrice(it)}" } ?: "") +
-                                    (action.tp?.let { " • TP ${SmartAlertEngine.formatPrice(it)}" } ?: "")
-                                alertCoordinator.onBotTradeEvent(
-                                    strategyId = strategy.id,
-                                    strategyName = strategy.name,
-                                    eventKind = "OPEN",
-                                    symbol = actionSym,
-                                    timeframe = displayTimeframe,
-                                    direction = dir,
-                                    price = fillPrice,
-                                    detail = openDetail,
-                                    stopLossPrice = action.sl,
-                                    takeProfitPrice = action.tp,
-                                    priority = AlertPriority.HIGH
-                                )
-                            }
                         }
                         StrategyExecutionMode.LIVE_TRADING -> {
                             handleLiveRiskGateCheck(
@@ -1052,10 +993,7 @@ class CustomStrategyRuntimeCoordinator(
         val mode = StrategyExecutionMode.fromRaw(strategy.executionMode)
         val language = StrategyLanguage.fromRaw(strategy.language)
 
-        // Update any open Paper Trades for Breakeven / Trailing Stop and SL / TP hit on latest verified price
-        if (mode == StrategyExecutionMode.PAPER_TRADING) {
-            checkOpenPaperTrades(strategy, symbol, latestPrice, nowMillis)
-        }
+        // Paper SL/TP simulation removed — Exness executes all SL/TP server-side.
 
         // Execute strictly inside isolated `:strategy_sandbox` service process
         val exec = sandboxClient.evaluateSingleBar(
@@ -1183,23 +1121,6 @@ class CustomStrategyRuntimeCoordinator(
 
                 when (mode) {
                     StrategyExecutionMode.ALERT_ONLY -> Unit
-                    StrategyExecutionMode.PAPER_TRADING -> {
-                        handlePaperTradeSignal(
-                            strategy = strategy,
-                            symbol = symbol,
-                            timeframe = timeframe,
-                            displayTimeframe = displayTimeframe,
-                            signal = out.signal,
-                            price = latestPrice,
-                            sl = slPrice,
-                            tp = tpPrice,
-                            reason = out.reason,
-                            candles = candles,
-                            spreadPoints = latestSpreadBySymbol[symbol] ?: 12.0,
-                            enginePrefs = enginePrefs,
-                            nowMillis = nowMillis
-                        )
-                    }
                     StrategyExecutionMode.LIVE_TRADING -> {
                         handleLiveRiskGateCheck(
                             strategy = strategy,

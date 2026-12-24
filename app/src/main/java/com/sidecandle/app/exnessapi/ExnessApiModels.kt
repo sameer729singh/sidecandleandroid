@@ -36,15 +36,52 @@ data class ExnessAccountInfo(
     val canTrade: Boolean = false
 )
 
+enum class ExnessAccountMode(val badgeLabel: String) {
+    DISCONNECTED("DISCONNECTED"),
+    DEMO("EXNESS DEMO"),
+    LIVE("EXNESS LIVE");
+
+    val isConnected: Boolean get() = this != DISCONNECTED
+
+    companion object {
+        fun resolve(connected: Boolean, info: ExnessAccountInfo?): ExnessAccountMode {
+            if (!connected) return DISCONNECTED
+            val name = info?.accountName.orEmpty().lowercase(Locale.US)
+            val tradeMode = info?.tradeMode.orEmpty().lowercase(Locale.US)
+            return if (name.contains("demo") || name.contains("trial") || tradeMode.contains("demo")) {
+                DEMO
+            } else {
+                LIVE
+            }
+        }
+    }
+}
+
+data class ExnessQuote(
+    val instrument: String,
+    val bid: String,
+    val ask: String,
+    val spreadPoints: String = "0",
+    val timestampMs: Long = 0L
+) {
+    val bidDouble: Double get() = bid.toDoubleOrNull() ?: 0.0
+    val askDouble: Double get() = ask.toDoubleOrNull() ?: 0.0
+    val midDouble: Double get() = if (bidDouble > 0 && askDouble > 0) (bidDouble + askDouble) / 2.0 else maxOf(bidDouble, askDouble)
+    val spreadDouble: Double get() = spreadPoints.toDoubleOrNull() ?: 0.0
+}
+
 data class ExnessAccountState(
     val balance: String = "0.00",
     val equity: String = "0.00",
     val usedMargin: String = "0.00",
+    val freeMargin: String = "0.00",
     val unrealizedPnl: String = "0.00"
 ) {
     val balanceDouble: Double get() = balance.toDoubleOrNull() ?: 0.0
     val equityDouble: Double get() = equity.toDoubleOrNull() ?: 0.0
     val usedMarginDouble: Double get() = usedMargin.toDoubleOrNull() ?: 0.0
+    val freeMarginDouble: Double get() = freeMargin.toDoubleOrNull() ?: (equityDouble - usedMarginDouble).coerceAtLeast(0.0)
+    val unrealizedPnlDouble: Double get() = unrealizedPnl.toDoubleOrNull() ?: 0.0
 }
 
 data class ExnessPosition(
@@ -129,6 +166,7 @@ data class ExnessOrderResult(
     val ok: Boolean,
     val status: String, // confirmed, pending, rejected, failed
     val operationId: String,
+    val positionId: String = "",
     val idempotencyKey: String,
     val instrument: String,
     val side: String,
@@ -187,15 +225,19 @@ data class ExnessApiUiState(
     val activeOrders: List<ExnessOrder> = emptyList(),
     val dealsHistory: List<ExnessDealItem> = emptyList(),
     val availableInstruments: List<String> = emptyList(),
+    val quotesBySymbol: Map<String, ExnessQuote> = emptyMap(),
     val diagnostics: ExnessDiagnostics? = null,
     val dailyTrades: Int = 0,
     val dailyLossUsd: Double = 0.0,
     val latencyMs: Int = 0,
     val lastSyncMs: Long = 0L,
-    val statusBanner: String = "Enter your deployed FastAPI HTTPS URL and tap Connect Account.",
+    val statusBanner: String = "Configure your FastAPI HTTPS URL in Settings → Exness Connection.",
     val statusIsError: Boolean = false,
     val history: List<ExnessApiHistoryEntry> = emptyList()
-)
+) {
+    val accountMode: ExnessAccountMode
+        get() = ExnessAccountMode.resolve(isConnected && exnessAuthenticated, accountInfo)
+}
 
 data class ExnessBackendException(
     val httpStatus: Int,
@@ -243,5 +285,67 @@ object ExnessSecretScrubber {
             .replace(apiKeyPattern, "exnsk-[REDACTED]")
             .replace(hexSecretPattern, "[SECRET_REDACTED]")
             .replace(bearerPattern, "Authorization=[REDACTED]")
+    }
+}
+
+object ExnessSymbolMapper {
+    /**
+     * Maps Side Candle symbols (e.g., XAUUSD, BTCUSDT, ETHUSDT, EURUSD) to the
+     * actual Exness instrument code available on the connected account.
+     */
+    fun toExnessInstrument(rawSymbol: String, availableInstruments: List<String>): String {
+        val cleaned = rawSymbol.trim().uppercase(Locale.US).replace("/", "").replace("-", "")
+        if (cleaned.isEmpty()) return ""
+        val normalized = when {
+            cleaned.endsWith("USDT") -> cleaned.dropLast(1) // BTCUSDT -> BTCUSD
+            else -> cleaned
+        }
+        if (availableInstruments.isEmpty()) return normalized
+
+        availableInstruments.firstOrNull { it.equals(cleaned, ignoreCase = true) }?.let { return it }
+        availableInstruments.firstOrNull { it.equals(normalized, ignoreCase = true) }?.let { return it }
+
+        val base = normalized.replace(Regex("[MCZ]$"), "")
+        val suffixPrefs = listOf("m", "c", "z", "")
+        for (suf in suffixPrefs) {
+            availableInstruments.firstOrNull { it.equals(base + suf, ignoreCase = true) }?.let { return it }
+        }
+        return availableInstruments.firstOrNull { it.uppercase(Locale.US).startsWith(base) } ?: normalized
+    }
+
+    fun normalizeUiBase(rawSymbol: String): String {
+        val upper = rawSymbol.trim().uppercase(Locale.US).replace("/", "").replace("-", "")
+        val noSuffix = if (upper.length > 6 && (upper.endsWith("M") || upper.endsWith("C") || upper.endsWith("Z"))) {
+            upper.dropLast(1)
+        } else {
+            upper
+        }
+        return if (noSuffix.endsWith("USDT")) noSuffix.dropLast(1) else noSuffix
+    }
+}
+
+object ExnessMarginCalculator {
+    fun contractSizeFor(symbol: String): Double {
+        val upper = symbol.trim().uppercase(Locale.US)
+        return when {
+            upper.startsWith("XAU") -> 100.0
+            upper.startsWith("XAG") -> 5_000.0
+            upper.startsWith("BTC") || upper.startsWith("ETH") || upper.startsWith("SOL") || upper.startsWith("XRP") -> 1.0
+            upper.startsWith("US30") || upper.startsWith("USTEC") || upper.startsWith("US500") -> 1.0
+            else -> 100_000.0
+        }
+    }
+
+    /** Returns estimated margin in account currency, or null when real leverage/price is missing. */
+    fun estimateMarginUsd(
+        symbol: String,
+        lotSize: Double,
+        price: Double,
+        leverageRaw: String
+    ): Double? {
+        val lev = leverageRaw.substringAfter(':').filter { it.isDigit() || it == '.' }.toDoubleOrNull() ?: return null
+        if (lev <= 0.0 || lotSize <= 0.0 || price <= 0.0) return null
+        val contract = contractSizeFor(symbol)
+        return (lotSize * contract * price) / lev
     }
 }

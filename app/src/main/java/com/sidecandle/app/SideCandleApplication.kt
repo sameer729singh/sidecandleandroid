@@ -25,6 +25,7 @@ import com.sidecandle.app.execution.SideCandleBrokerController
 import com.sidecandle.app.exnessapi.ExnessApiCoordinator
 import com.sidecandle.app.exnessapi.ExnessApiSignal
 import com.sidecandle.app.exnessapi.ExnessSettingsStore
+import com.sidecandle.app.exnessapi.ExnessTradingRepository
 import com.sidecandle.app.hedgebot.BrokerAccountMarginMode
 import com.sidecandle.app.hedgebot.HedgeBotCoordinator
 import com.sidecandle.app.hedgebot.HedgeBotPreferencesStore
@@ -162,6 +163,7 @@ class SideCandleContainer(application: Application) {
         settingsStore = exnessSettingsStore,
         authSessionManager = authSessionManager
     )
+    val exnessTradingRepository: ExnessTradingRepository = ExnessTradingRepository(exnessApiCoordinator)
 
     val liveSignalDispatcher: LiveSignalDispatcher by lazy {
         LiveSignalDispatcher(
@@ -182,8 +184,11 @@ class SideCandleContainer(application: Application) {
     val emaTrendlineCoordinator: EmaTrendlineCoordinator = EmaTrendlineCoordinator(
         persistence = emaTrendlinePersistence,
         scope = containerScope,
-        accountEquityProvider = { autoTradingOrchestrator.getPaperBalanceUsd().coerceAtLeast(100.0) },
-        onPaperTradeRealized = { pnlUsd -> autoTradingOrchestrator.recordBotRealizedPnl(pnlUsd) }
+        accountEquityProvider = {
+            exnessTradingRepository.state.value.accountState.equityDouble.takeIf { it > 0.0 }
+                ?: exnessTradingRepository.state.value.accountState.balanceDouble
+        },
+        onPaperTradeRealized = { /* Paper wallet removed — Exness tracks realized P&L natively. */ }
     )
 
     val hedgeBotStore: HedgeBotPreferencesStore = HedgeBotPreferencesStore(application.applicationContext)
@@ -233,32 +238,28 @@ class SideCandleContainer(application: Application) {
         marketSnapshotProvider = { marketDataEngine.snapshot.value },
         isMarketFeedHealthy = { marketDataEngine.snapshot.value.feedHealth.isHealthy() }
     ).also { orchestrator ->
+        orchestrator.attachExnessRepository(exnessTradingRepository)
         alertCoordinator.onTradingSignalPersisted = { alert ->
             orchestrator.onTradingAlertPersistedSuspend(alert)
         }
-        // Sync live bot paper trades (realized + floating P/L) directly into unified Paper Account Equity
-        customStrategyCoordinator.accountBalanceProvider = { orchestrator.getPaperBalanceUsd() }
-        customStrategyCoordinator.onBotPaperTradeClosed = { pnlUsd ->
-            orchestrator.recordBotRealizedPnl(pnlUsd)
+        customStrategyCoordinator.accountBalanceProvider = {
+            exnessTradingRepository.state.value.accountState.balanceDouble
         }
-        customStrategyCoordinator.onBotPaperPortfolioChanged = {
-            orchestrator.refreshAccountSnapshot()
-        }
-        // Forward live bot BUY/SELL signals directly to the official Exness Trader API coordinator
+        // Forward live bot BUY/SELL signals directly to the unified ExnessTradingRepository
         val forwardBotSignal: (String, String, String, Long, Double?, Double?, Double?) -> Unit =
             { strategyName, symbol, side, candleTsMs, _, sl, tp ->
-                val settings = exnessApiCoordinator.uiState.value.settings
+                val settings = exnessTradingRepository.state.value.settings
                 val signalId = BotSignalIdGenerator.computeSignalId(
                     strategyName = strategyName,
                     symbol = symbol,
                     side = side,
                     candleTimestampMs = candleTsMs
                 )
-                exnessApiCoordinator.enqueueSignal(
+                exnessTradingRepository.enqueueBotSignal(
                     ExnessApiSignal(
                         signalId = signalId,
                         strategyName = strategyName,
-                        symbol = symbol.trim().uppercase(Locale.US),
+                        symbol = exnessTradingRepository.resolveSymbol(symbol),
                         side = side.trim().uppercase(Locale.US),
                         candleTimestampMs = candleTsMs,
                         lotSize = settings.defaultLotSize,

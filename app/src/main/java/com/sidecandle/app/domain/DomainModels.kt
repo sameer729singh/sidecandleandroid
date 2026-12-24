@@ -12,11 +12,11 @@ enum class TradingTerminal(
     val displayName: String,
     val packageName: String
 ) {
-    SIDE_CANDLE("Side Candle Paper Broker", "com.sidecandle.app")
+    SIDE_CANDLE("Exness API", "com.sidecandle.app")
 }
 
 enum class AccountMode(val label: String) {
-    DEMO("PAPER"),
+    DEMO("EXNESS DEMO"),
     REAL("REAL")
 }
 

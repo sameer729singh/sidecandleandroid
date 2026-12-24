@@ -131,9 +131,24 @@ class BalanceResponse(BaseModel):
     balance: str = "0.00"
     equity: str = "0.00"
     used_margin: str = "0.00"
+    free_margin: str = "0.00"
     unrealized_pnl: str = "0.00"
     open_positions: list[PositionDto] = Field(default_factory=list)
     active_orders: list[OrderDto] = Field(default_factory=list)
+    synced_at_ms: int = 0
+
+
+class QuoteDto(BaseModel):
+    instrument: str
+    bid: str
+    ask: str
+    spread_points: str = "0"
+    timestamp_ms: int = 0
+
+
+class QuotesResponse(BaseModel):
+    items: list[QuoteDto] = Field(default_factory=list)
+    count: int = 0
     synced_at_ms: int = 0
 
 
@@ -169,10 +184,17 @@ class ClosePositionRequest(BaseModel):
     idempotency_key: str | None = Field(default=None, max_length=128)
 
 
+class ModifyPositionRequest(BaseModel):
+    stop_loss_price: float | None = Field(default=None, ge=0.0)
+    take_profit_price: float | None = Field(default=None, ge=0.0)
+    idempotency_key: str | None = Field(default=None, max_length=128)
+
+
 class OrderExecutionResponse(BaseModel):
     ok: bool
     status: str  # confirmed, pending, rejected, failed
     operation_id: str = ""
+    position_id: str = ""
     idempotency_key: str = ""
     instrument: str = ""
     side: str = ""

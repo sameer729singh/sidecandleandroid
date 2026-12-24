@@ -44,54 +44,106 @@ class BotEquitySyncTest {
     }
 
     @Test
-    fun accountManagerIncludesBotFloatingAndRealizedPnlInTotalEquity() {
+    fun accountManagerMirrorsExnessEquityAndClosedDealsWithoutPaperWallet() {
         val accountManager = AccountManager(context = null)
-        assertEquals(10_000.0, accountManager.getBalanceUsd(), 0.01)
+        assertEquals(0.0, accountManager.getBalanceUsd(), 0.001)
 
-        // Manual broker position with +$40 floating P/L + open bot position with +$125.50 floating P/L
-        val manualPos = BrokerPositionEntity(
-            id = 1L,
-            brokerOrderId = "SC-1001",
-            idempotencyKey = "idem-1",
-            symbol = "XAUUSD",
-            direction = "BUY",
-            lotSize = 0.05,
-            entryPrice = 2650.0,
-            currentPrice = 2658.0,
-            floatingPnlUsd = 40.0,
-            strategyName = "Manual",
-            executionMethod = "PAPER_SIMULATION",
-            accountMode = "DEMO",
-            executionStatus = "OPEN"
+        val openSnap = accountManager.updateFromExness(
+            com.sidecandle.app.exnessapi.ExnessApiUiState(
+                isBackendSignedIn = true,
+                isConnected = true,
+                exnessAuthenticated = true,
+                accountId = "EX-900",
+                accountInfo = com.sidecandle.app.exnessapi.ExnessAccountInfo(
+                    accountId = "EX-900",
+                    accountName = "Exness Demo",
+                    currency = "USD",
+                    leverage = "1:500",
+                    tradeMode = "demo"
+                ),
+                accountState = com.sidecandle.app.exnessapi.ExnessAccountState(
+                    balance = "1000.00",
+                    equity = "1165.50",
+                    usedMargin = "50.00",
+                    freeMargin = "1115.50",
+                    unrealizedPnl = "165.50"
+                ),
+                openPositions = listOf(
+                    com.sidecandle.app.exnessapi.ExnessPosition(
+                        positionId = "EX-P1",
+                        instrument = "XAUUSD",
+                        direction = "BUY",
+                        volume = "0.05",
+                        openPrice = "2650.0",
+                        currentPrice = "2658.0",
+                        profit = "40.0"
+                    ),
+                    com.sidecandle.app.exnessapi.ExnessPosition(
+                        positionId = "EX-P2",
+                        instrument = "XAUUSD",
+                        direction = "BUY",
+                        volume = "0.05",
+                        openPrice = "2650.0",
+                        currentPrice = "2675.1",
+                        profit = "125.50"
+                    )
+                )
+            )
         )
-        val openSnap = accountManager.buildSnapshot(
-            openPositions = listOf(manualPos),
-            pendingOrdersCount = 0,
-            additionalFloatingPnlUsd = 125.50,
-            additionalUsedMarginUsd = 50.0,
-            additionalOpenPositionsCount = 1
-        )
-        assertEquals(10_000.0, openSnap.balance, 0.01)
+        assertEquals(1_000.0, openSnap.balance, 0.01)
         assertEquals(165.50, openSnap.floatingPnlUsd, 0.01)
-        assertEquals(10_165.50, openSnap.equity, 0.01)
+        assertEquals(1_165.50, openSnap.equity, 0.01)
         assertEquals(2, openSnap.openPositionsCount)
-        assertTrue(openSnap.usedMargin >= 50.0)
+        assertEquals(50.0, openSnap.usedMargin, 0.01)
 
-        // Bot trade closes with +$125.50 realized P/L (now 0 open bot trades)
-        accountManager.applyRealizedPnl(125.50)
-        val afterBotCloseSnap = accountManager.buildSnapshot(
-            openPositions = listOf(manualPos),
-            pendingOrdersCount = 0,
-            additionalFloatingPnlUsd = 0.0,
-            additionalUsedMarginUsd = 0.0,
-            additionalOpenPositionsCount = 0
+        val closedSnap = accountManager.updateFromExness(
+            com.sidecandle.app.exnessapi.ExnessApiUiState(
+                isBackendSignedIn = true,
+                isConnected = true,
+                exnessAuthenticated = true,
+                accountId = "EX-900",
+                accountInfo = com.sidecandle.app.exnessapi.ExnessAccountInfo(
+                    accountId = "EX-900",
+                    accountName = "Exness Demo",
+                    currency = "USD",
+                    leverage = "1:500",
+                    tradeMode = "demo"
+                ),
+                accountState = com.sidecandle.app.exnessapi.ExnessAccountState(
+                    balance = "1125.50",
+                    equity = "1165.50",
+                    usedMargin = "25.00",
+                    freeMargin = "1140.50",
+                    unrealizedPnl = "40.00"
+                ),
+                openPositions = listOf(
+                    com.sidecandle.app.exnessapi.ExnessPosition(
+                        positionId = "EX-P1",
+                        instrument = "XAUUSD",
+                        direction = "BUY",
+                        volume = "0.05",
+                        openPrice = "2650.0",
+                        currentPrice = "2658.0",
+                        profit = "40.0"
+                    )
+                ),
+                dealsHistory = listOf(
+                    com.sidecandle.app.exnessapi.ExnessDealItem(
+                        dealId = "EX-D1",
+                        instrument = "XAUUSD",
+                        side = "SELL",
+                        volume = "0.05",
+                        price = "2675.1",
+                        profit = "125.50"
+                    )
+                )
+            )
         )
-        assertEquals(10_125.50, afterBotCloseSnap.balance, 0.01)
-        assertEquals(125.50, afterBotCloseSnap.closedPnlUsd, 0.01)
-        assertEquals(40.0, afterBotCloseSnap.floatingPnlUsd, 0.01)
-        // Total Equity remains 10,165.50 with zero double-counting!
-        assertEquals(10_165.50, afterBotCloseSnap.equity, 0.01)
-        assertEquals(1, afterBotCloseSnap.openPositionsCount)
+        assertEquals(1_125.50, closedSnap.balance, 0.01)
+        assertEquals(125.50, closedSnap.closedPnlUsd, 0.01)
+        assertEquals(40.0, closedSnap.floatingPnlUsd, 0.01)
+        assertEquals(1_165.50, closedSnap.equity, 0.01)
+        assertEquals(1, closedSnap.openPositionsCount)
     }
 
     @Test

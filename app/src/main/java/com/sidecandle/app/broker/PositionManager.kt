@@ -56,7 +56,7 @@ class PositionManager(
                 takeProfit = takeProfit,
                 floatingPnlUsd = floating,
                 strategyName = strategyName,
-                executionMethod = BrokerExecutionMode.PAPER_SIMULATION.name,
+                executionMethod = BrokerExecutionMode.EXNESS_API.name,
                 accountMode = AccountMode.DEMO.name,
                 executionStatus = "OPEN",
                 brokerResponse = brokerResponse,

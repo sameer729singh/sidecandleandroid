@@ -99,7 +99,6 @@ import com.sidecandle.app.ui.autobotresult.AutoBotResultViewModel
 import com.sidecandle.app.ui.autobotresult.LiveBotRepository
 import com.sidecandle.app.ui.autobotrun.AutoBotRunScreen
 import com.sidecandle.app.exnessreadonly.ExnessReadOnlyViewModel
-import com.sidecandle.app.ui.broker.ExnessDemoBridgeScreen
 import com.sidecandle.app.ui.broker.ExnessReadOnlyScreen
 import com.sidecandle.app.ui.broker.AutoTradeScreen
 import com.sidecandle.app.ui.broker.AutoTradingSettingsScreen
@@ -199,6 +198,12 @@ private fun SideCandleAuthenticatedApp(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val appContainer = remember(context) {
+        (context.applicationContext as SideCandleApplication).container
+    }
+    val exnessTradingRepository = appContainer.exnessTradingRepository
+    val exnessState by exnessTradingRepository.state.collectAsStateWithLifecycle()
+    val exnessMode = exnessState.accountMode
 
     val cloudViewModel: CloudSyncViewModel = viewModel(
         key = currentUser.uid,
@@ -251,7 +256,6 @@ private fun SideCandleAuthenticatedApp(
         currentRoute == SideCandleRoutes.BATTERY_GUIDE ||
         currentRoute == SideCandleRoutes.ALERT_SETTINGS ||
         currentRoute == SideCandleRoutes.BROKER_ACCOUNT ||
-        currentRoute == SideCandleRoutes.EXNESS_DEMO_BRIDGE ||
         currentRoute == SideCandleRoutes.EXNESS_READ_ONLY ||
         currentRoute == SideCandleRoutes.AUTO_TRADING_SETTINGS ||
         currentRoute == SideCandleRoutes.AUTO_BOT_RESULT ||
@@ -404,8 +408,7 @@ private fun SideCandleAuthenticatedApp(
                     SideCandleRoutes.CONNECTION_HEALTH -> "Feed Health"
                     SideCandleRoutes.BATTERY_GUIDE -> "Background Setup"
                     SideCandleRoutes.ALERT_SETTINGS -> "Alert Settings"
-                    SideCandleRoutes.BROKER_ACCOUNT -> "Account"
-                    SideCandleRoutes.EXNESS_DEMO_BRIDGE -> "Exness API"
+                    SideCandleRoutes.BROKER_ACCOUNT -> "Exness Account"
                     SideCandleRoutes.EXNESS_READ_ONLY -> "Exness Demo"
                     SideCandleRoutes.AUTO_TRADING_SETTINGS -> "Auto-Trade Rules"
                     SideCandleRoutes.AUTO_BOT_RESULT -> "Auto Bot Result"
@@ -426,11 +429,11 @@ private fun SideCandleAuthenticatedApp(
 
                 Column(modifier = Modifier.background(palette.cardSurface)) {
                     PaperModeTopStrip(
-                        visible = !isLiveTradingMode,
+                        visible = !exnessMode.isConnected,
                         modifier = Modifier.statusBarsPadding()
                     )
                     if (!showAppTopBar) {
-                        if (isLiveTradingMode) {
+                        if (exnessMode.isConnected) {
                             Spacer(modifier = Modifier.statusBarsPadding())
                         }
                     } else {
@@ -471,10 +474,14 @@ private fun SideCandleAuthenticatedApp(
                                 }
                             },
                             actions = {
-                                val balanceCompact = "$${String.format(Locale.US, "%,.0f", state.brokerAccount.equity)}"
+                                val balanceCompact = if (exnessMode.isConnected) {
+                                    "$${String.format(Locale.US, "%,.0f", exnessState.accountState.freeMarginDouble)}"
+                                } else {
+                                    "--"
+                                }
                                 ModeStatusPill(
-                                    isLiveMode = isLiveTradingMode,
-                                    onClick = { navController.navigate(SideCandleRoutes.BROKER_ACCOUNT) }
+                                    exnessMode = exnessMode,
+                                    onClick = { navController.navigate(SideCandleRoutes.SETTINGS) }
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
@@ -495,6 +502,7 @@ private fun SideCandleAuthenticatedApp(
                                         }
                                         viewModel.refreshEnvironment()
                                         viewModel.forceReconnectMarketFeed()
+                                        scope.launch { exnessTradingRepository.refreshAll() }
                                     },
                                     modifier = Modifier
                                         .padding(end = 2.dp)
@@ -512,8 +520,8 @@ private fun SideCandleAuthenticatedApp(
                             }
                         )
                         HorizontalDivider(
-                            color = if (isLiveTradingMode) palette.hairline else palette.paperBlue.copy(alpha = 0.65f),
-                            thickness = if (isLiveTradingMode) 1.dp else 1.5.dp
+                            color = if (exnessMode.isConnected) palette.hairline else palette.coral.copy(alpha = 0.65f),
+                            thickness = if (exnessMode.isConnected) 1.dp else 1.5.dp
                         )
                     }
                 }
@@ -648,7 +656,8 @@ private fun SideCandleAuthenticatedApp(
                                     onOpenBots = { navigateTopLevel(SideCandleRoutes.AUTO_TRADE) },
                                     onOpenHedgeBot = { navController.navigate(SideCandleRoutes.HEDGE_BOT) },
                                     onOpenOpenTrades = { navigateTopLevel(SideCandleRoutes.LIVE_POSITIONS) },
-                                    onOpenAlerts = { navController.navigate(SideCandleRoutes.HISTORY) }
+                                    onOpenAlerts = { navController.navigate(SideCandleRoutes.HISTORY) },
+                                    exnessTradingRepository = exnessTradingRepository
                                 )
                             }
 
@@ -714,16 +723,19 @@ private fun SideCandleAuthenticatedApp(
                                 )
                             }
 
-                            // Tab 2: Manual Trading Terminal (Side Candle Paper Broker)
+                            // Tab 2: Manual Trading Terminal (Unified Exness API)
                             composable(SideCandleRoutes.MANUAL_TRADE) {
                                 ManualTradeScreen(
                                     state = state,
                                     getLiveQuote = viewModel::getLiveQuoteForSymbol,
                                     estimateOrder = viewModel::estimateManualOrder,
                                     onSelectChartSymbol = viewModel::selectChartSymbol,
-                                    onRefreshBroker = viewModel::refreshBrokerAccount,
+                                    onRefreshBroker = {
+                                        viewModel.refreshBrokerAccount()
+                                        scope.launch { exnessTradingRepository.refreshAll() }
+                                    },
                                     onOpenAccountDashboard = {
-                                        navController.navigate(SideCandleRoutes.BROKER_ACCOUNT)
+                                        navController.navigate(SideCandleRoutes.SETTINGS)
                                     },
                                     onSubmitManualOrder = viewModel::submitManualOrder,
                                     onSubmitHedgeProtectedOrder = { sym, dir, lot, sl, tp ->
@@ -735,7 +747,9 @@ private fun SideCandleAuthenticatedApp(
                                     onCloseAllPositions = viewModel::closeAllBrokerPositions,
                                     onCancelPendingOrder = viewModel::cancelPendingBrokerOrder,
                                     onDismissOrderFeedback = viewModel::dismissOrderFeedback,
-                                    onToggleFavorite = ::handleToggleFavorite
+                                    onToggleFavorite = ::handleToggleFavorite,
+                                    exnessReady = exnessMode.isConnected,
+                                    exnessModeBadge = exnessMode.badgeLabel
                                 )
                             }
 
@@ -1012,7 +1026,7 @@ private fun SideCandleAuthenticatedApp(
                                         navController.navigate(SideCandleRoutes.BROKER_ACCOUNT)
                                     },
                                     onOpenExnessBroker = {
-                                        navController.navigate(SideCandleRoutes.EXNESS_DEMO_BRIDGE)
+                                        navController.navigate(SideCandleRoutes.SETTINGS)
                                     },
                                     onOpenExnessReadOnly = {
                                         navController.navigate(SideCandleRoutes.EXNESS_READ_ONLY)
@@ -1056,17 +1070,19 @@ private fun SideCandleAuthenticatedApp(
                                     newsFilterEnabled = state.newsFilterEnabled,
                                     newsFilterBufferMinutes = state.newsFilterBufferMinutes,
                                     onToggleNewsFilter = viewModel::setNewsFilterEnabled,
-                                    onChangeNewsFilterBufferMinutes = viewModel::setNewsFilterBufferMinutes
+                                    onChangeNewsFilterBufferMinutes = viewModel::setNewsFilterBufferMinutes,
+                                    exnessTradingRepository = exnessTradingRepository
                                 )
                             }
 
-                            // Sub-Route: Paper Broker Account Dashboard
+                            // Sub-Route: Exness Account Summary (Read-Only)
                             composable(SideCandleRoutes.BROKER_ACCOUNT) {
                                 BrokerAccountDashboardScreen(
                                     state = state,
-                                    onRefreshAccount = viewModel::refreshBrokerAccount,
-                                    onConfigurePaperAccount = viewModel::configurePaperAccount,
-                                    onTestOptionalServer = viewModel::testOptionalBrokerServer,
+                                    onRefreshAccount = {
+                                        viewModel.refreshBrokerAccount()
+                                        scope.launch { exnessTradingRepository.refreshAll() }
+                                    },
                                     onOpenManualTrade = {
                                         navigateTopLevel(SideCandleRoutes.MANUAL_TRADE)
                                     },
@@ -1076,23 +1092,12 @@ private fun SideCandleAuthenticatedApp(
                                     onOpenLivePositions = {
                                         navigateTopLevel(SideCandleRoutes.LIVE_POSITIONS)
                                     },
-                                    onOpenExnessBroker = {
-                                        navController.navigate(SideCandleRoutes.EXNESS_DEMO_BRIDGE)
+                                    onOpenExnessSettings = {
+                                        navController.navigate(SideCandleRoutes.SETTINGS)
                                     },
                                     onOpenExnessReadOnly = {
                                         navController.navigate(SideCandleRoutes.EXNESS_READ_ONLY)
                                     }
-                                )
-                            }
-
-                            // Sub-Route: Official Exness Trader API v1.0.2 Auto Trader
-                            composable(SideCandleRoutes.EXNESS_DEMO_BRIDGE) {
-                                val appContainer = remember(context) {
-                                    (context.applicationContext as SideCandleApplication).container
-                                }
-                                ExnessDemoBridgeScreen(
-                                    activeSymbol = state.marketSnapshot.symbol.ifBlank { "XAUUSD" },
-                                    coordinator = appContainer.exnessApiCoordinator
                                 )
                             }
 

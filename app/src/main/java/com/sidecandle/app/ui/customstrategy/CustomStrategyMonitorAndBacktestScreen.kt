@@ -110,8 +110,7 @@ import java.util.Locale
 
 private enum class StudioDetailTab(val label: String) {
     LIVE_MONITOR("Live Monitor"),
-    BACKTEST("Backtest"),
-    PAPER_TRADING("Paper Mode")
+    BACKTEST("Backtest")
 }
 
 @Composable
@@ -652,87 +651,6 @@ fun CustomStrategyMonitorAndBacktestScreen(
                 }
             }
 
-            StudioDetailTab.PAPER_TRADING -> {
-                val closedPaper = strategyPaperTrades.filter { it.status == "CLOSED" }
-                val openPaper = strategyPaperTrades.filter { it.status == "OPEN" }
-                val realizedPaperPnl = closedPaper.mapNotNull { it.profitLossUsd }.sum()
-
-                item(key = "paper_summary") {
-                    TerminalCard {
-                        SectionHeader(
-                            title = "Paper Trading Mode",
-                            subtitle = "Test custom code on live native market prices without broker risk",
-                            icon = Icons.Filled.Science,
-                            iconTint = GoldAmber,
-                            trailing = {
-                                if (strategyPaperTrades.isNotEmpty()) {
-                                    TextButton(onClick = { onClearPaperTrades(strategy.id) }) {
-                                        Text("Clear")
-                                    }
-                                }
-                            }
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            MetricCell(
-                                label = "Open Paper",
-                                value = openPaper.size.toString(),
-                                accentColor = GoldAmber,
-                                modifier = Modifier.weight(1f)
-                            )
-                            MetricCell(
-                                label = "Closed",
-                                value = closedPaper.size.toString(),
-                                accentColor = DiagnosticCyan,
-                                modifier = Modifier.weight(1f)
-                            )
-                            MetricCell(
-                                label = "Paper P/L",
-                                value = String.format(Locale.US, "%+.2f", realizedPaperPnl),
-                                valueColor = if (realizedPaperPnl >= 0.0) BullishEmerald else BearishCrimson,
-                                accentColor = if (realizedPaperPnl >= 0.0) BullishEmerald else BearishCrimson,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-
-                        if (mode != StrategyExecutionMode.PAPER_TRADING) {
-                            FilledTonalButton(
-                                onClick = {
-                                    onChangeExecutionMode(strategy, StrategyExecutionMode.PAPER_TRADING, false)
-                                },
-                                shape = CircleShape,
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = GoldAmberContainer,
-                                    contentColor = GoldAmber
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("switch_to_paper_mode_button")
-                            ) {
-                                Text("Switch Strategy to Paper Trading Mode", fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-                }
-
-                if (strategyPaperTrades.isEmpty()) {
-                    item(key = "paper_empty") {
-                        EmptyStateCard(
-                            icon = Icons.Filled.Science,
-                            title = "No Paper Trades Recorded",
-                            description = "Enable Paper Trading mode and start chart monitoring to track virtual BUY/SELL entries, SL/TP exits, and paper P/L."
-                        )
-                    }
-                } else {
-                    items(strategyPaperTrades, key = { it.id }) { trade ->
-                        PaperTradeRow(trade = trade, formatter = timeFormatter)
-                    }
-                }
-            }
         }
     }
 
