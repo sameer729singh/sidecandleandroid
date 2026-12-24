@@ -19,6 +19,8 @@ import com.sidecandle.app.broker.BrokerAccountSnapshot
 import com.sidecandle.app.broker.BrokerBackendStatus
 import com.sidecandle.app.broker.BrokerInstrumentQuote
 import com.sidecandle.app.broker.BrokerPendingOrder
+import com.sidecandle.app.broker.LiveEquityOverlay
+import com.sidecandle.app.broker.LivePositionMark
 import com.sidecandle.app.broker.NewsFilterEngine
 import com.sidecandle.app.broker.NewsFilterState
 import com.sidecandle.app.broker.OrderExecutionFeedback
@@ -190,6 +192,15 @@ class SideCandleViewModel(application: Application) : AndroidViewModel(applicati
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
+    // Scoped narrow flows for lag-free 120ms conflated UI updates and optimistic order actions
+    val liveMarksFlow: StateFlow<Map<Long, LivePositionMark>> = autoTradingOrchestrator.liveMarksById
+    val liveEquityFlow: StateFlow<LiveEquityOverlay?> = autoTradingOrchestrator.liveEquityOverlay
+    val pendingClosingIdsFlow: StateFlow<Set<Long>> = autoTradingOrchestrator.pendingClosingIds
+    val pendingOrderSideFlow: StateFlow<String?> = autoTradingOrchestrator.pendingOrderSide
+    val isQuoteStreamingFlow: StateFlow<Boolean> = container.exnessTradingRepository.coordinator.isQuoteStreaming
+
+    private var lastStreamedChartSymbol: String = ""
+
     init {
         marketDataEngine.ensureStarted()
         refreshEnvironment()
@@ -282,6 +293,10 @@ class SideCandleViewModel(application: Application) : AndroidViewModel(applicati
         }
         viewModelScope.launch {
             marketDataEngine.snapshot.collect { snap ->
+                if (snap.symbol.isNotBlank() && !snap.symbol.equals(lastStreamedChartSymbol, ignoreCase = true)) {
+                    lastStreamedChartSymbol = snap.symbol
+                    autoTradingOrchestrator.updateActiveChartSymbol(snap.symbol)
+                }
                 _uiState.update { it.copy(marketSnapshot = snap) }
             }
         }
@@ -1785,13 +1800,15 @@ class SideCandleViewModel(application: Application) : AndroidViewModel(applicati
         takeProfit: Double?
     ) {
         viewModelScope.launch {
-            val resp = hedgeBotCoordinator.placeManualLeg1AndAttach(
-                symbol = symbol,
-                direction = direction,
-                lotSize = lotSize,
-                stopLoss = stopLoss,
-                takeProfit = takeProfit
-            )
+            val resp = autoTradingOrchestrator.withPendingOrderSide(direction) {
+                hedgeBotCoordinator.placeManualLeg1AndAttach(
+                    symbol = symbol,
+                    direction = direction,
+                    lotSize = lotSize,
+                    stopLoss = stopLoss,
+                    takeProfit = takeProfit
+                )
+            }
             if (resp.isConfirmed) {
                 _messages.emit("Manual Leg 1 $direction $symbol (${String.format(Locale.US, "%.2f", lotSize)} lot) attached to HedgeBot")
             } else {

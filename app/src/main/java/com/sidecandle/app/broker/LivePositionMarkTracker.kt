@@ -3,13 +3,34 @@ package com.sidecandle.app.broker
 import com.sidecandle.app.db.BrokerPositionEntity
 import com.sidecandle.app.exnessapi.ExnessQuote
 import com.sidecandle.app.marketdata.LiveQuoteTick
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.round
+
+/** Lightweight immutable mark payload for scoped Compose leaf recomposition. */
+data class LivePositionMark(
+    val currentPrice: Double,
+    val floatingPnlUsd: Double,
+    val updatedAtEpochMs: Long
+)
+
+/** Lightweight immutable equity overlay synced with the 120ms conflated tick stream. */
+data class LiveEquityOverlay(
+    val floatingPnlUsd: Double,
+    val equity: Double,
+    val freeMargin: Double,
+    val marginLevel: Double?
+)
 
 /**
  * Computes real-time Bid/Ask mark-to-market prices and floating P&L for ALL open positions
@@ -19,20 +40,36 @@ import kotlin.math.round
  * 1. Fresh Exness live quote (Bid for BUY, Ask for SELL)
  * 2. Live chart tick fallback (Bid for BUY, Ask for SELL)
  *
- * Emits instant in-memory updates via [livePositions] while throttling Room persistence
- * per position via [PERSIST_THROTTLE_MS]. Never executes simulated fills or local SL/TP closes.
+ * Performance:
+ * - Updates internal state immediately on every incoming tick (zero main-thread JSON/logging).
+ * - Coalesces rapid tick bursts via a 120ms conflated UI throttle (`uiMarksById` + `livePositions`)
+ *   so Compose repaints smoothly (~8 Hz) without dropping the latest Bid/Ask.
+ * - Throttles Room writes per position via [PERSIST_THROTTLE_MS].
  */
 class LivePositionMarkTracker(
     private val persistThrottleMs: Long = PERSIST_THROTTLE_MS,
-    private val clockMs: () -> Long = { System.currentTimeMillis() }
+    private val uiThrottleMs: Long = DEFAULT_UI_THROTTLE_MS,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val throttleScope: CoroutineScope? = null
 ) {
     private val lock = Any()
     private val basePositionsById = LinkedHashMap<Long, BrokerPositionEntity>()
     private val livePositionsById = LinkedHashMap<Long, BrokerPositionEntity>()
     private val lastPersistedAtById = ConcurrentHashMap<Long, Long>()
 
+    @Volatile
+    private var lastUiEmitMs: Long = 0L
+
+    @Volatile
+    private var hasPendingUiFlush: Boolean = false
+
+    private var trailingFlushJob: Job? = null
+
     private val _livePositions = MutableStateFlow<List<BrokerPositionEntity>>(emptyList())
     val livePositions: StateFlow<List<BrokerPositionEntity>> = _livePositions.asStateFlow()
+
+    private val _uiMarksById = MutableStateFlow<Map<Long, LivePositionMark>>(emptyMap())
+    val uiMarksById: StateFlow<Map<Long, LivePositionMark>> = _uiMarksById.asStateFlow()
 
     /**
      * Synchronizes the base open position list from Room without clobbering fresher
@@ -62,14 +99,16 @@ class LivePositionMarkTracker(
                 pos
             }
         }
-        val snapshot = livePositionsById.values.toList()
-        _livePositions.value = snapshot
-        snapshot
+        flushUiSnapshotLocked(clockMs())
+        livePositionsById.values.toList()
     }
 
     /**
      * Marks ALL open positions (or only those matching [symbolFilter] when non-null) using
      * Exness-first quote resolution with live chart tick fallback.
+     *
+     * Emits to [uiMarksById] and [livePositions] at most once per [uiThrottleMs] (trailing flush
+     * guarantees the latest Bid/Ask always lands without losing updates).
      *
      * Returns the subset of updated positions whose Room writes are due under throttling.
      */
@@ -110,9 +149,50 @@ class LivePositionMarkTracker(
         }
 
         if (anyUiChange) {
-            _livePositions.value = livePositionsById.values.toList()
+            if (uiThrottleMs <= 0L || throttleScope == null || now - lastUiEmitMs >= uiThrottleMs) {
+                flushUiSnapshotLocked(now)
+            } else {
+                hasPendingUiFlush = true
+                scheduleTrailingFlushLocked(waitMs = (uiThrottleMs - (now - lastUiEmitMs)).coerceAtLeast(16L))
+            }
         }
         dueForPersist
+    }
+
+    /** Forces any buffered conflated UI mark snapshot to publish immediately. */
+    fun flushNow() = synchronized(lock) {
+        if (hasPendingUiFlush) {
+            flushUiSnapshotLocked(clockMs())
+        }
+    }
+
+    private fun scheduleTrailingFlushLocked(waitMs: Long) {
+        if (trailingFlushJob?.isActive == true) return
+        val scope = throttleScope ?: return
+        trailingFlushJob = scope.launch {
+            delay(waitMs)
+            synchronized(lock) {
+                if (hasPendingUiFlush) {
+                    flushUiSnapshotLocked(clockMs())
+                }
+            }
+        }
+    }
+
+    private fun flushUiSnapshotLocked(now: Long) {
+        hasPendingUiFlush = false
+        lastUiEmitMs = now
+        val snapshot = livePositionsById.values.toList()
+        val markMap = HashMap<Long, LivePositionMark>(snapshot.size)
+        for (p in snapshot) {
+            markMap[p.id] = LivePositionMark(
+                currentPrice = p.currentPrice,
+                floatingPnlUsd = p.floatingPnlUsd,
+                updatedAtEpochMs = p.updatedAtEpochMs
+            )
+        }
+        _uiMarksById.value = markMap
+        _livePositions.value = snapshot
     }
 
     /**
@@ -126,6 +206,22 @@ class LivePositionMarkTracker(
         if (!baseSnapshot.connected || positions.isEmpty()) {
             return baseSnapshot
         }
+        val overlay = computeEquityOverlay(baseSnapshot, positions) ?: return baseSnapshot
+        return baseSnapshot.copy(
+            floatingPnlUsd = overlay.floatingPnlUsd,
+            equity = overlay.equity,
+            freeMargin = overlay.freeMargin,
+            availableMargin = overlay.freeMargin,
+            marginLevel = overlay.marginLevel,
+            openPositionsCount = maxOf(baseSnapshot.openPositionsCount, positions.size)
+        )
+    }
+
+    fun computeEquityOverlay(
+        baseSnapshot: BrokerAccountSnapshot,
+        positions: List<BrokerPositionEntity>
+    ): LiveEquityOverlay? {
+        if (!baseSnapshot.connected || positions.isEmpty()) return null
         val liveFloating = round2(positions.sumOf { it.floatingPnlUsd })
         val liveEquity = round2(baseSnapshot.balance + liveFloating)
         val liveFreeMargin = round2((liveEquity - baseSnapshot.usedMargin).coerceAtLeast(0.0))
@@ -134,13 +230,11 @@ class LivePositionMarkTracker(
         } else {
             null
         }
-        return baseSnapshot.copy(
+        return LiveEquityOverlay(
             floatingPnlUsd = liveFloating,
             equity = liveEquity,
             freeMargin = liveFreeMargin,
-            availableMargin = liveFreeMargin,
-            marginLevel = liveMarginLevel,
-            openPositionsCount = maxOf(baseSnapshot.openPositionsCount, positions.size)
+            marginLevel = liveMarginLevel
         )
     }
 
@@ -148,6 +242,7 @@ class LivePositionMarkTracker(
 
     companion object {
         const val PERSIST_THROTTLE_MS = 2_500L
+        const val DEFAULT_UI_THROTTLE_MS = 120L
 
         /**
          * Resolves the best live Bid/Ask pair: Exness quote first, chart tick fallback.
@@ -206,6 +301,8 @@ class LivePositionMarkTracker(
                 updatedAtEpochMs = nowEpochMs
             )
         }
+
+        fun defaultThrottleScope(): CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
         private fun round2(v: Double): Double = round(v * 100.0) / 100.0
     }

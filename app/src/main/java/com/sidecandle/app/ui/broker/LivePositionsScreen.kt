@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -93,10 +94,14 @@ import com.example.ui.theme.GoldAmberContainer
 import com.example.ui.theme.OnBullishEmerald
 import com.example.ui.theme.SideCandleTheme
 import com.example.ui.theme.SourceCodeProFontFamily
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sidecandle.app.alerts.SmartAlertEngine
 import com.sidecandle.app.broker.BrokerPendingOrder
+import com.sidecandle.app.broker.LiveEquityOverlay
+import com.sidecandle.app.broker.LivePositionMark
 import com.sidecandle.app.db.BrokerPositionEntity
 import com.sidecandle.app.ui.SideCandleUiState
+import kotlinx.coroutines.flow.StateFlow
 import com.sidecandle.app.ui.components.EmptyStateCard
 import com.sidecandle.app.ui.components.FintechCard
 import com.sidecandle.app.ui.components.KeyValueRow
@@ -133,6 +138,9 @@ fun LivePositionsScreen(
     onOpenManualTrade: () -> Unit = {},
     onCloseHedgeBasketPair: (basketId: String) -> Unit = {},
     onEditHedgeRules: () -> Unit = {},
+    liveMarksFlow: StateFlow<Map<Long, LivePositionMark>>? = null,
+    liveEquityFlow: StateFlow<LiveEquityOverlay?>? = null,
+    pendingClosingIdsFlow: StateFlow<Set<Long>>? = null,
     modifier: Modifier = Modifier
 ) {
     val account = state.brokerAccount
@@ -231,49 +239,13 @@ fun LivePositionsScreen(
         // 1. Open Trades Headline, Live Floating P&L Area Chart & Dual Action Row
         item(key = "positions_hero_summary") {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        SplitCurrencyText(
-                            amountUsd = totalFloating,
-                            showSign = true,
-                            wholeSizeSp = 32f,
-                            decimalSizeSp = 18f,
-                            wholeColor = palette.textPrimary,
-                            decimalColor = palette.textMuted,
-                            modifier = Modifier.testTag("positions_floating_pnl_text")
-                        )
-                        SoftPillBadge(
-                            text = "${if (dayPct >= 0.0) "↗ +" else "↘ "}${String.format(Locale.US, "%.2f", dayPct)}% today",
-                            contentColor = if (totalFloating >= 0.0) palette.emerald else palette.coral,
-                            containerColor = if (totalFloating >= 0.0) palette.emeraldSoft else palette.coralSoft
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        PositionHeroMetric(
-                            label = "Balance",
-                            value = "$${String.format(Locale.US, "%,.2f", account.balance)}",
-                            modifier = Modifier.weight(1f)
-                        )
-                        PositionHeroMetric(
-                            label = "Equity",
-                            value = "$${String.format(Locale.US, "%,.2f", account.equity)}",
-                            modifier = Modifier.weight(1f)
-                        )
-                        PositionHeroMetric(
-                            label = "Free Margin",
-                            value = "$${String.format(Locale.US, "%,.2f", account.freeMargin)}",
-                            alignEnd = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
+                LivePositionsHeroMetrics(
+                    balance = account.balance,
+                    fallbackEquity = account.equity,
+                    fallbackFreeMargin = account.freeMargin,
+                    fallbackFloatingPnl = totalFloating,
+                    liveEquityFlow = liveEquityFlow
+                )
 
                 FloatingPnlAreaChart(
                     points = pnlSeries,
@@ -542,7 +514,9 @@ fun LivePositionsScreen(
                                             onMoveToBreakeven = { onMoveToBreakeven(leg.id) },
                                             onPartialClose = { partialCloseTarget = leg },
                                             onOpenChart = { onOpenChartForSymbol(leg.symbol) },
-                                            skipCloseAnimation = isLegHedged
+                                            skipCloseAnimation = isLegHedged,
+                                            liveMarksFlow = liveMarksFlow,
+                                            pendingClosingIdsFlow = pendingClosingIdsFlow
                                         )
                                     }
                                 }
@@ -567,7 +541,9 @@ fun LivePositionsScreen(
                             onInspect = { detailTarget = position },
                             onMoveToBreakeven = { onMoveToBreakeven(position.id) },
                             onPartialClose = { partialCloseTarget = position },
-                            onOpenChart = { onOpenChartForSymbol(position.symbol) }
+                            onOpenChart = { onOpenChartForSymbol(position.symbol) },
+                            liveMarksFlow = liveMarksFlow,
+                            pendingClosingIdsFlow = pendingClosingIdsFlow
                         )
                     }
                 }
@@ -841,29 +817,83 @@ private fun PositionHeroMetric(
 }
 
 @Composable
-fun LivePositionCard(
-    position: BrokerPositionEntity,
-    onModifySlTp: () -> Unit,
-    onClose: () -> Unit,
-    onInspect: () -> Unit,
-    onMoveToBreakeven: (() -> Unit)? = null,
-    onPartialClose: (() -> Unit)? = null,
-    onOpenChart: (() -> Unit)? = null,
-    skipCloseAnimation: Boolean = false
+private fun LivePositionsHeroMetrics(
+    balance: Double,
+    fallbackEquity: Double,
+    fallbackFreeMargin: Double,
+    fallbackFloatingPnl: Double,
+    liveEquityFlow: StateFlow<LiveEquityOverlay?>?
 ) {
-    val isBuy = position.direction.equals("BUY", ignoreCase = true)
-    val dirColor = if (isBuy) BullishEmerald else BearishCrimson
-    val dirBg = if (isBuy) BullishEmeraldContainer else BearishCrimsonContainer
+    val palette = SideCandleTheme.palette
+    val overlay = liveEquityFlow?.collectAsStateWithLifecycle()?.value
+    val totalFloating = overlay?.floatingPnlUsd ?: fallbackFloatingPnl
+    val equity = overlay?.equity ?: fallbackEquity
+    val freeMargin = overlay?.freeMargin ?: fallbackFreeMargin
+    val dayPct = if (equity > 0.0) (totalFloating / equity) * 100.0 else 0.0
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SplitCurrencyText(
+                amountUsd = totalFloating,
+                showSign = true,
+                wholeSizeSp = 32f,
+                decimalSizeSp = 18f,
+                wholeColor = palette.textPrimary,
+                decimalColor = palette.textMuted,
+                modifier = Modifier.testTag("positions_floating_pnl_text")
+            )
+            SoftPillBadge(
+                text = "${if (dayPct >= 0.0) "↗ +" else "↘ "}${String.format(Locale.US, "%.2f", dayPct)}% today",
+                contentColor = if (totalFloating >= 0.0) palette.emerald else palette.coral,
+                containerColor = if (totalFloating >= 0.0) palette.emeraldSoft else palette.coralSoft
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            PositionHeroMetric(
+                label = "Balance",
+                value = "$${String.format(Locale.US, "%,.2f", balance)}",
+                modifier = Modifier.weight(1f)
+            )
+            PositionHeroMetric(
+                label = "Equity",
+                value = "$${String.format(Locale.US, "%,.2f", equity)}",
+                modifier = Modifier.weight(1f)
+            )
+            PositionHeroMetric(
+                label = "Free Margin",
+                value = "$${String.format(Locale.US, "%,.2f", freeMargin)}",
+                alignEnd = true,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun LivePositionPnlLeaf(
+    positionId: Long,
+    fallbackPnl: Double,
+    liveMarksFlow: StateFlow<Map<Long, LivePositionMark>>?
+) {
+    val liveMark = liveMarksFlow?.collectAsStateWithLifecycle()?.value?.get(positionId)
+    val floatingPnlUsd = liveMark?.floatingPnlUsd ?: fallbackPnl
     val targetPnlColor = when {
-        position.floatingPnlUsd > 0.0 -> BullishEmerald
-        position.floatingPnlUsd < 0.0 -> BearishCrimson
+        floatingPnlUsd > 0.0 -> BullishEmerald
+        floatingPnlUsd < 0.0 -> BearishCrimson
         else -> MaterialTheme.colorScheme.onSurface
     }
-    val pnlFlash = rememberPriceFlash(position.floatingPnlUsd)
+    val pnlFlash = rememberPriceFlash(floatingPnlUsd)
     val basePnlColor by animateColorAsState(
         targetValue = targetPnlColor,
         animationSpec = tween(MotionTokens.DURATION_STANDARD, easing = MotionTokens.EaseOutCurve),
-        label = "pos_pnl_color_${position.id}"
+        label = "pos_pnl_color_$positionId"
     )
     val pnlColor by animateColorAsState(
         targetValue = if (pnlFlash.alpha.value > 0.08f) {
@@ -872,31 +902,83 @@ fun LivePositionCard(
             basePnlColor
         },
         animationSpec = tween(MotionTokens.DURATION_FAST, easing = MotionTokens.EaseOutCurve),
-        label = "pos_pnl_flash_color"
+        label = "pos_pnl_flash_color_$positionId"
     )
+    val posSpark = remember(positionId, floatingPnlUsd) {
+        listOf(0.0, floatingPnlUsd * 0.25, floatingPnlUsd * 0.55, floatingPnlUsd * 0.4, floatingPnlUsd)
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        MiniSparkline(
+            values = posSpark,
+            lineColor = pnlColor,
+            modifier = Modifier
+                .width(42.dp)
+                .height(20.dp)
+                .padding(end = 6.dp)
+        )
+        val absPnl = kotlin.math.abs(floatingPnlUsd)
+        val pnlText = if (floatingPnlUsd >= 0.0) {
+            "+$${String.format(Locale.US, "%,.2f", absPnl)}"
+        } else {
+            "-$${String.format(Locale.US, "%,.2f", absPnl)}"
+        }
+        OdometerText(
+            text = pnlText,
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontFamily = SourceCodeProFontFamily,
+                fontWeight = FontWeight.Bold
+            ),
+            color = pnlColor
+        )
+    }
+}
+
+@Composable
+private fun LivePositionNowPriceCell(
+    positionId: Long,
+    fallbackCurrentPrice: Double,
+    liveMarksFlow: StateFlow<Map<Long, LivePositionMark>>?,
+    modifier: Modifier = Modifier
+) {
+    val liveMark = liveMarksFlow?.collectAsStateWithLifecycle()?.value?.get(positionId)
+    val currentPrice = liveMark?.currentPrice ?: fallbackCurrentPrice
+    PriceStatCell(
+        label = "Now",
+        value = SmartAlertEngine.formatPrice(currentPrice),
+        modifier = modifier
+    )
+}
+
+@Composable
+fun LivePositionCard(
+    position: BrokerPositionEntity,
+    onModifySlTp: () -> Unit,
+    onClose: () -> Unit,
+    onInspect: () -> Unit,
+    onMoveToBreakeven: (() -> Unit)? = null,
+    onPartialClose: (() -> Unit)? = null,
+    onOpenChart: (() -> Unit)? = null,
+    @Suppress("UNUSED_PARAMETER") skipCloseAnimation: Boolean = false,
+    liveMarksFlow: StateFlow<Map<Long, LivePositionMark>>? = null,
+    pendingClosingIdsFlow: StateFlow<Set<Long>>? = null
+) {
+    val isBuy = position.direction.equals("BUY", ignoreCase = true)
+    val isPendingClose = pendingClosingIdsFlow?.collectAsStateWithLifecycle()?.value?.contains(position.id) == true
     var expanded by rememberSaveable(position.id) { mutableStateOf(false) }
-    var isClosing by remember(position.id) { mutableStateOf(false) }
-    val cardScope = rememberCoroutineScope()
 
     val timeFormatter = remember {
         DateTimeFormatter.ofPattern("MMM dd, HH:mm").withZone(ZoneId.systemDefault())
     }
 
-    AnimatedVisibility(
-        visible = !isClosing,
-        exit = slideOutHorizontally(
-            animationSpec = tween(MotionTokens.DURATION_STANDARD, easing = MotionTokens.EaseOutCurve),
-            targetOffsetX = { -it }
-        ) + shrinkVertically(
-            animationSpec = tween(MotionTokens.DURATION_STANDARD, easing = MotionTokens.EaseOutCurve)
-        ) + fadeOut(
-            animationSpec = tween(MotionTokens.DURATION_FAST, easing = MotionTokens.EaseOutCurve)
-        )
-    ) {
+    // Never hide the card before the broker confirms the close; show an instant pending state
+    // and revert cleanly if Exness rejects or fails. Room removal animates the row out via animateItem().
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(0.9.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(
+            0.9.dp,
+            if (isPendingClose) GoldAmber.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("position_card_${position.id}")
@@ -928,20 +1010,26 @@ fun LivePositionCard(
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1
                     )
-                    val originLabel = if (position.origin.equals("MANUAL", ignoreCase = true) || position.magicNumber == 0) {
+                    val originLabel = if (isPendingClose) {
+                        "Closing…"
+                    } else if (position.origin.equals("MANUAL", ignoreCase = true) || position.magicNumber == 0) {
                         "You · ${position.direction.uppercase(Locale.US)}"
                     } else {
                         "Bot · ${position.direction.uppercase(Locale.US)}"
                     }
                     Surface(
                         shape = CircleShape,
-                        color = if (isBuy) BullishEmerald else BearishCrimson
+                        color = when {
+                            isPendingClose -> GoldAmber
+                            isBuy -> BullishEmerald
+                            else -> BearishCrimson
+                        }
                     ) {
                         Text(
                             text = originLabel,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White,
+                            color = if (isPendingClose) Color(0xFF0F172A) else Color.White,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                         )
                     }
@@ -955,32 +1043,10 @@ fun LivePositionCard(
                     )
                 }
 
-                val posSpark = remember(position.id, position.floatingPnlUsd) {
-                    val p = position.floatingPnlUsd
-                    listOf(0.0, p * 0.25, p * 0.55, p * 0.4, p)
-                }
-                MiniSparkline(
-                    values = posSpark,
-                    lineColor = pnlColor,
-                    modifier = Modifier
-                        .width(42.dp)
-                        .height(20.dp)
-                        .padding(end = 6.dp)
-                )
-
-                val absPnl = kotlin.math.abs(position.floatingPnlUsd)
-                val pnlText = if (position.floatingPnlUsd >= 0.0) {
-                    "+$${String.format(Locale.US, "%,.2f", absPnl)}"
-                } else {
-                    "-$${String.format(Locale.US, "%,.2f", absPnl)}"
-                }
-                OdometerText(
-                    text = pnlText,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontFamily = SourceCodeProFontFamily,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = pnlColor
+                LivePositionPnlLeaf(
+                    positionId = position.id,
+                    fallbackPnl = position.floatingPnlUsd,
+                    liveMarksFlow = liveMarksFlow
                 )
             }
 
@@ -1003,9 +1069,10 @@ fun LivePositionCard(
                         .padding(vertical = 2.dp)
                         .background(MaterialTheme.colorScheme.outlineVariant)
                 )
-                PriceStatCell(
-                    label = "Now",
-                    value = SmartAlertEngine.formatPrice(position.currentPrice),
+                LivePositionNowPriceCell(
+                    positionId = position.id,
+                    fallbackCurrentPrice = position.currentPrice,
+                    liveMarksFlow = liveMarksFlow,
                     modifier = Modifier
                         .weight(1f)
                         .padding(start = 12.dp)
@@ -1067,8 +1134,8 @@ fun LivePositionCard(
             // 4-Pill Single-Row Action Bar (Breakeven, Partial, SL/TP, Close)
             val alreadyAtBreakeven = position.stopLoss != null &&
                 kotlin.math.abs(position.stopLoss - position.entryPrice) <= 1e-6
-            val canBreakeven = position.floatingPnlUsd > 0.0 && !alreadyAtBreakeven
-            val canPartial = position.lotSize >= 0.02
+            val canBreakeven = !isPendingClose && position.floatingPnlUsd > 0.0 && !alreadyAtBreakeven
+            val canPartial = !isPendingClose && position.lotSize >= 0.02
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1133,7 +1200,7 @@ fun LivePositionCard(
                         .weight(1f)
                         .heightIn(min = 48.dp)
                         .clip(CircleShape)
-                        .clickable(onClick = onModifySlTp)
+                        .clickable(enabled = !isPendingClose, onClick = onModifySlTp)
                         .testTag("position_modify_${position.id}")
                 ) {
                     Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
@@ -1141,7 +1208,7 @@ fun LivePositionCard(
                             text = "SL/TP",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = if (isPendingClose) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f) else MaterialTheme.colorScheme.onSurface,
                             maxLines = 1
                         )
                     }
@@ -1150,39 +1217,56 @@ fun LivePositionCard(
                 val closeInteraction = remember { MutableInteractionSource() }
                 Surface(
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(0.9.dp, MaterialTheme.colorScheme.outlineVariant),
+                    color = if (isPendingClose) BearishCrimsonContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(
+                        0.9.dp,
+                        if (isPendingClose) BearishCrimson.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant
+                    ),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
                         .tactilePressScale(closeInteraction, targetScale = 0.95f)
                         .clip(CircleShape)
-                        .clickable(interactionSource = closeInteraction, indication = ripple()) {
-                            if (skipCloseAnimation) {
-                                onClose()
-                            } else if (!isClosing) {
-                                isClosing = true
-                                cardScope.launch {
-                                    delay(240L)
-                                    onClose()
-                                }
-                            }
-                        }
+                        .clickable(
+                            enabled = !isPendingClose,
+                            interactionSource = closeInteraction,
+                            indication = ripple(),
+                            onClick = onClose
+                        )
                         .testTag("position_close_${position.id}")
                 ) {
                     Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
-                        Text(
-                            text = "Close",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1
-                        )
+                        if (isPendingClose) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 1.6.dp,
+                                    color = BearishCrimson,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = "Closing…",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = BearishCrimson,
+                                    maxLines = 1
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "Close",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
         }
-    }
     }
 }
 

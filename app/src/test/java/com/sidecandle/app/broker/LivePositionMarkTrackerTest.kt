@@ -206,4 +206,91 @@ class LivePositionMarkTrackerTest {
         assertEquals(94_900.0, markedBtc.currentPrice, 0.01)
         assertEquals(50.00, markedBtc.floatingPnlUsd, 0.01)
     }
+
+    @Test
+    fun conflated120msThrottleCoalescesBurstAndTrailingFlushesLatestMark() {
+        var now = 50_000L
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Unconfined)
+        val tracker = LivePositionMarkTracker(
+            persistThrottleMs = 2_500L,
+            uiThrottleMs = 120L,
+            clockMs = { now },
+            throttleScope = scope
+        )
+        val pos = BrokerPositionEntity(
+            id = 42L,
+            brokerOrderId = "EX-42",
+            idempotencyKey = "k-42",
+            symbol = "XAUUSD",
+            direction = "BUY",
+            lotSize = 0.01,
+            entryPrice = 3600.00,
+            currentPrice = 3600.00,
+            strategyName = "Manual Trade",
+            executionMethod = BrokerExecutionMode.EXNESS_API.name,
+            accountMode = "DEMO",
+            executionStatus = "OPEN",
+            updatedAtEpochMs = now
+        )
+        tracker.syncBasePositions(listOf(pos))
+
+        // Burst within 120ms window (at +20ms, +40ms, +60ms): UI holds previous emitted snapshot until flush
+        now += 20L
+        tracker.applyLiveQuotes(
+            exnessQuoteProvider = { ExnessQuote("XAUUSD", "3601.00", "3601.20", "20", now) },
+            chartTickProvider = { null }
+        )
+        assertEquals(3600.00, tracker.uiMarksById.value[42L]!!.currentPrice, 0.0001)
+
+        now += 20L
+        tracker.applyLiveQuotes(
+            exnessQuoteProvider = { ExnessQuote("XAUUSD", "3603.50", "3603.70", "20", now) },
+            chartTickProvider = { null }
+        )
+        assertEquals(3600.00, tracker.uiMarksById.value[42L]!!.currentPrice, 0.0001)
+
+        // Trailing flush publishes the LATEST bid (3603.50), dropping intermediate 3601.00
+        now += 100L
+        tracker.flushNow()
+        val mark = tracker.uiMarksById.value[42L]!!
+        assertEquals(3603.50, mark.currentPrice, 0.0001)
+        assertEquals(3.50, mark.floatingPnlUsd, 0.001)
+    }
+
+    @Test
+    fun computeEquityOverlayReturnsNullWhenDisconnectedOrFlatAndComputesLiveTotalsWhenOpen() {
+        val tracker = LivePositionMarkTracker()
+        val disconnected = BrokerAccountSnapshot(connected = false, balance = 1000.0, equity = 1000.0)
+        val pos = BrokerPositionEntity(
+            id = 5L,
+            brokerOrderId = "EX-5",
+            idempotencyKey = "k-5",
+            symbol = "XAUUSD",
+            direction = "BUY",
+            lotSize = 0.01,
+            entryPrice = 3600.00,
+            currentPrice = 3604.00,
+            floatingPnlUsd = 4.00,
+            strategyName = "Manual Trade",
+            executionMethod = BrokerExecutionMode.EXNESS_API.name,
+            accountMode = "DEMO",
+            executionStatus = "OPEN"
+        )
+        assertEquals(null, tracker.computeEquityOverlay(disconnected, listOf(pos)))
+
+        val connected = BrokerAccountSnapshot(
+            connected = true,
+            balance = 1000.0,
+            equity = 1000.0,
+            usedMargin = 50.0,
+            freeMargin = 950.0
+        )
+        assertEquals(null, tracker.computeEquityOverlay(connected, emptyList()))
+
+        val overlay = tracker.computeEquityOverlay(connected, listOf(pos))!!
+        assertEquals(4.00, overlay.floatingPnlUsd, 0.001)
+        assertEquals(1004.00, overlay.equity, 0.001)
+        assertEquals(954.00, overlay.freeMargin, 0.001)
+        assertEquals(2008.00, overlay.marginLevel!!, 0.01)
+    }
 }

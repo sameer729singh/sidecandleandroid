@@ -88,15 +88,19 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.OnBearishCrimson
 import com.example.ui.theme.OnBullishEmerald
 import com.example.ui.theme.SideCandleTheme
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sidecandle.app.alerts.SmartAlertEngine
 import com.sidecandle.app.broker.BrokerExecutionOutcome
 import com.sidecandle.app.broker.BrokerInstrumentQuote
 import com.sidecandle.app.broker.BrokerPendingOrder
+import com.sidecandle.app.broker.LiveEquityOverlay
+import com.sidecandle.app.broker.LivePositionMark
 import com.sidecandle.app.broker.MarginCalculator
 import com.sidecandle.app.broker.OrderExecutionType
 import com.sidecandle.app.broker.TradeEstimate
 import com.sidecandle.app.db.BrokerPositionEntity
 import com.sidecandle.app.ui.SideCandleUiState
+import kotlinx.coroutines.flow.StateFlow
 import com.sidecandle.app.ui.components.EmptyStateCard
 import com.sidecandle.app.ui.components.ExpandableSectionCard
 import com.sidecandle.app.ui.components.FintechCard
@@ -160,6 +164,11 @@ fun ManualTradeScreen(
     onToggleFavorite: (symbol: String, isFavorite: Boolean) -> Unit = { _, _ -> },
     exnessReady: Boolean = state.brokerAccount.connected,
     exnessModeBadge: String = if (state.brokerAccount.connected) state.brokerAccount.executionMode.shortBadge else "DISCONNECTED",
+    liveMarksFlow: StateFlow<Map<Long, LivePositionMark>>? = null,
+    liveEquityFlow: StateFlow<LiveEquityOverlay?>? = null,
+    pendingClosingIdsFlow: StateFlow<Set<Long>>? = null,
+    pendingOrderSideFlow: StateFlow<String?>? = null,
+    isQuoteStreamingFlow: StateFlow<Boolean>? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = SideCandleTheme.palette
@@ -968,14 +977,12 @@ fun ManualTradeScreen(
                                     fontWeight = FontWeight.Bold,
                                     color = palette.textPrimary
                                 )
-                                Text(
-                                    text = if (exnessReady) {
-                                        "$exnessModeBadge · Free $${String.format(Locale.US, "%,.2f", account.freeMargin)}"
-                                    } else {
-                                        "Tap to open Settings → Exness Connection"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall.tabular(),
-                                    color = if (exnessReady) palette.textSecondary else palette.coral
+                                LiveAccountFreeMarginLine(
+                                    exnessReady = exnessReady,
+                                    exnessModeBadge = exnessModeBadge,
+                                    fallbackFreeMargin = account.freeMargin,
+                                    liveEquityFlow = liveEquityFlow,
+                                    isQuoteStreamingFlow = isQuoteStreamingFlow
                                 )
                             }
                         }
@@ -999,22 +1006,19 @@ fun ManualTradeScreen(
                 val isBuyDir = activeDirLabel == "BUY"
                 val slideStart = if (isBuyDir) palette.emerald else palette.coral
                 val slideEnd = if (isBuyDir) Color(0xFF10B981) else Color(0xFFF43F5E)
-                val slideLabel = if (!exnessReady) {
-                    "Connect Exness in Settings to Trade"
-                } else if (orderType == OrderExecutionType.MARKET) {
-                    "Slide to $activeDirLabel ${String.format(Locale.US, "%.2f", lotValue)} $activeSymbol"
-                } else {
-                    "Slide to $activeDirLabel (${orderType.label})"
-                }
-                SlideToPlaceTradePill(
-                    label = slideLabel,
-                    enabled = exnessReady && !state.isSubmittingManualOrder && !state.tradingLock.emergencyStopActive,
-                    isSubmitting = state.isSubmittingManualOrder,
-                    confirmedLabel = if (autoProtectWithHedgeBot && orderType == OrderExecutionType.MARKET) "Protected Order Sent" else "Order Sent",
+                LiveOrderSubmitPill(
+                    activeDirLabel = activeDirLabel,
+                    orderType = orderType,
+                    lotValue = lotValue,
+                    activeSymbol = activeSymbol,
+                    exnessReady = exnessReady,
+                    emergencyStopActive = state.tradingLock.emergencyStopActive,
+                    isSubmittingFallback = state.isSubmittingManualOrder,
+                    autoProtectWithHedgeBot = autoProtectWithHedgeBot,
                     accentStart = slideStart,
                     accentEnd = slideEnd,
-                    onConfirmed = { validateAndSubmit(activeDirLabel) },
-                    modifier = Modifier.testTag(if (isBuyDir) "manual_buy_button" else "manual_sell_button")
+                    pendingOrderSideFlow = pendingOrderSideFlow,
+                    onConfirmed = { validateAndSubmit(activeDirLabel) }
                 )
             }
         }
@@ -1173,6 +1177,8 @@ fun ManualTradeScreen(
                 items(state.openBrokerPositions, key = { it.id }) { pos ->
                     OpenPositionCard(
                         pos = pos,
+                        liveMarksFlow = liveMarksFlow,
+                        pendingClosingIdsFlow = pendingClosingIdsFlow,
                         onModifySlTp = { modifyDialogPos = pos },
                         onPartialClose = { partialClosePos = pos },
                         onClose = { onClosePosition(pos.id) }
@@ -1373,21 +1379,90 @@ private fun CompactStatItem(
 }
 
 @Composable
+private fun LiveAccountFreeMarginLine(
+    exnessReady: Boolean,
+    exnessModeBadge: String,
+    fallbackFreeMargin: Double,
+    liveEquityFlow: StateFlow<LiveEquityOverlay?>?,
+    isQuoteStreamingFlow: StateFlow<Boolean>?
+) {
+    val palette = SideCandleTheme.palette
+    val overlay = liveEquityFlow?.collectAsStateWithLifecycle()?.value
+    val isStreaming = isQuoteStreamingFlow?.collectAsStateWithLifecycle()?.value == true
+    val freeMargin = overlay?.freeMargin ?: fallbackFreeMargin
+    val streamTag = if (exnessReady && isStreaming) " · WS Live" else ""
+    Text(
+        text = if (exnessReady) {
+            "$exnessModeBadge$streamTag · Free $${String.format(Locale.US, "%,.2f", freeMargin)}"
+        } else {
+            "Tap to open Settings → Exness Connection"
+        },
+        style = MaterialTheme.typography.labelSmall.tabular(),
+        color = if (exnessReady) palette.textSecondary else palette.coral
+    )
+}
+
+@Composable
+private fun LiveOrderSubmitPill(
+    activeDirLabel: String,
+    orderType: OrderExecutionType,
+    lotValue: Double,
+    activeSymbol: String,
+    exnessReady: Boolean,
+    emergencyStopActive: Boolean,
+    isSubmittingFallback: Boolean,
+    autoProtectWithHedgeBot: Boolean,
+    accentStart: Color,
+    accentEnd: Color,
+    pendingOrderSideFlow: StateFlow<String?>?,
+    onConfirmed: () -> Unit
+) {
+    val pendingSide = pendingOrderSideFlow?.collectAsStateWithLifecycle()?.value
+    val isSubmitting = isSubmittingFallback || pendingSide != null
+    val isBuyDir = activeDirLabel == "BUY"
+    val slideLabel = when {
+        !exnessReady -> "Connect Exness in Settings to Trade"
+        pendingSide != null -> "Submitting $pendingSide…"
+        isSubmittingFallback -> "Submitting Order…"
+        orderType == OrderExecutionType.MARKET -> "Slide to $activeDirLabel ${String.format(Locale.US, "%.2f", lotValue)} $activeSymbol"
+        else -> "Slide to $activeDirLabel (${orderType.label})"
+    }
+    SlideToPlaceTradePill(
+        label = slideLabel,
+        enabled = exnessReady && !isSubmitting && !emergencyStopActive,
+        isSubmitting = isSubmitting,
+        confirmedLabel = if (autoProtectWithHedgeBot && orderType == OrderExecutionType.MARKET) "Protected Order Sent" else "Order Sent",
+        accentStart = accentStart,
+        accentEnd = accentEnd,
+        onConfirmed = onConfirmed,
+        modifier = Modifier.testTag(if (isBuyDir) "manual_buy_button" else "manual_sell_button")
+    )
+}
+
+@Composable
 private fun OpenPositionCard(
     pos: BrokerPositionEntity,
+    liveMarksFlow: StateFlow<Map<Long, LivePositionMark>>? = null,
+    pendingClosingIdsFlow: StateFlow<Set<Long>>? = null,
     onModifySlTp: () -> Unit,
     onPartialClose: () -> Unit,
     onClose: () -> Unit
 ) {
     val isBuy = pos.direction.equals("BUY", ignoreCase = true)
+    val marksMap = liveMarksFlow?.collectAsStateWithLifecycle()?.value
+    val liveMark = marksMap?.get(pos.id)
+    val currentPrice = liveMark?.currentPrice ?: pos.currentPrice
+    val floatingPnlUsd = liveMark?.floatingPnlUsd ?: pos.floatingPnlUsd
+    val isPendingClose = pendingClosingIdsFlow?.collectAsStateWithLifecycle()?.value?.contains(pos.id) == true
     val pnlColor = when {
-        pos.floatingPnlUsd > 0.0 -> BullishEmerald
-        pos.floatingPnlUsd < 0.0 -> BearishCrimson
+        floatingPnlUsd > 0.0 -> BullishEmerald
+        floatingPnlUsd < 0.0 -> BearishCrimson
         else -> MaterialTheme.colorScheme.onSurface
     }
     val borderCol = when {
-        pos.floatingPnlUsd > 0.0 -> BullishEmerald.copy(alpha = 0.35f)
-        pos.floatingPnlUsd < 0.0 -> BearishCrimson.copy(alpha = 0.35f)
+        isPendingClose -> GoldAmber.copy(alpha = 0.55f)
+        floatingPnlUsd > 0.0 -> BullishEmerald.copy(alpha = 0.35f)
+        floatingPnlUsd < 0.0 -> BearishCrimson.copy(alpha = 0.35f)
         else -> MaterialTheme.colorScheme.outlineVariant
     }
     TerminalCard(
@@ -1403,9 +1478,17 @@ private fun OpenPositionCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 StatusBadge(
-                    label = pos.direction,
-                    containerColor = if (isBuy) BullishEmeraldContainer else BearishCrimsonContainer,
-                    contentColor = if (isBuy) BullishEmerald else BearishCrimson
+                    label = if (isPendingClose) "CLOSING…" else pos.direction,
+                    containerColor = when {
+                        isPendingClose -> GoldAmberContainer
+                        isBuy -> BullishEmeraldContainer
+                        else -> BearishCrimsonContainer
+                    },
+                    contentColor = when {
+                        isPendingClose -> GoldAmber
+                        isBuy -> BullishEmerald
+                        else -> BearishCrimson
+                    }
                 )
                 Column {
                     Text(
@@ -1414,7 +1497,7 @@ private fun OpenPositionCard(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "${SmartAlertEngine.formatPrice(pos.entryPrice)} → ${SmartAlertEngine.formatPrice(pos.currentPrice)}",
+                        text = "${SmartAlertEngine.formatPrice(pos.entryPrice)} → ${SmartAlertEngine.formatPrice(currentPrice)}",
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = JetBrainsMonoFontFamily,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1422,7 +1505,7 @@ private fun OpenPositionCard(
                 }
             }
             Text(
-                text = String.format(Locale.US, "%+.2f", pos.floatingPnlUsd),
+                text = String.format(Locale.US, "%+.2f", floatingPnlUsd),
                 style = MaterialTheme.typography.titleMedium,
                 fontFamily = JetBrainsMonoFontFamily,
                 fontWeight = FontWeight.Bold,
@@ -1455,6 +1538,7 @@ private fun OpenPositionCard(
         ) {
             OutlinedButton(
                 onClick = onModifySlTp,
+                enabled = !isPendingClose,
                 shape = RoundedCornerShape(12.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp),
                 modifier = Modifier
@@ -1469,6 +1553,7 @@ private fun OpenPositionCard(
             if (pos.lotSize >= 0.02) {
                 OutlinedButton(
                     onClick = onPartialClose,
+                    enabled = !isPendingClose,
                     shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp),
                     modifier = Modifier
@@ -1481,10 +1566,13 @@ private fun OpenPositionCard(
             }
             Button(
                 onClick = onClose,
+                enabled = !isPendingClose,
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = BearishCrimson,
-                    contentColor = OnBearishCrimson
+                    contentColor = OnBearishCrimson,
+                    disabledContainerColor = BearishCrimson.copy(alpha = 0.55f),
+                    disabledContentColor = OnBearishCrimson.copy(alpha = 0.9f)
                 ),
                 contentPadding = PaddingValues(horizontal = 10.dp),
                 modifier = Modifier
@@ -1492,7 +1580,17 @@ private fun OpenPositionCard(
                     .heightIn(min = 42.dp)
                     .testTag("manual_pos_close_${pos.id}")
             ) {
-                Text("Close", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                if (isPendingClose) {
+                    CircularProgressIndicator(
+                        strokeWidth = 1.8.dp,
+                        color = OnBearishCrimson,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Closing…", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                } else {
+                    Text("Close", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                }
             }
         }
     }

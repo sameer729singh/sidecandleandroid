@@ -38,8 +38,23 @@ class ExnessApiCoordinator(
     @Volatile
     private var trackedLocalOpenSymbols: Set<String> = emptySet()
 
+    @Volatile
+    private var activeChartSymbol: String = ""
+
     private val _uiState = MutableStateFlow(ExnessApiUiState())
     val uiState: StateFlow<ExnessApiUiState> = _uiState.asStateFlow()
+
+    private val _liveQuotes = MutableStateFlow<Map<String, ExnessQuote>>(emptyMap())
+    val liveQuotes: StateFlow<Map<String, ExnessQuote>> = _liveQuotes.asStateFlow()
+
+    private val quoteWsClient = ExnessQuoteWebSocketClient(
+        authSessionManager = authSessionManager,
+        onQuotesReceived = { quotes -> mergeStreamedQuotes(quotes) },
+        onConnectionStateChanged = { /* REST poller checks isStreaming dynamically */ }
+    )
+
+    val isQuoteStreaming: StateFlow<Boolean>
+        get() = quoteWsClient.isStreaming
 
     init {
         val (rawLoadedSettings, secretClearedOnLoad) = settingsStore.loadSettingsWithSanitization()
@@ -297,16 +312,29 @@ class ExnessApiCoordinator(
         if (mapped.isEmpty()) return Result.success(emptyList())
         val res = backendClient.getQuotes(baseUrl, mapped)
         res.onSuccess { quotes ->
-            _uiState.update { curr ->
-                val merged = curr.quotesBySymbol.toMutableMap()
-                quotes.forEach { q ->
-                    merged[q.instrument.uppercase(Locale.US)] = q
-                    merged[ExnessSymbolMapper.normalizeUiBase(q.instrument)] = q
-                }
-                curr.copy(quotesBySymbol = merged)
-            }
+            mergeStreamedQuotes(quotes)
         }
         return res
+    }
+
+    private fun mergeStreamedQuotes(quotes: List<ExnessQuote>) {
+        if (quotes.isEmpty()) return
+        val nextMap = _liveQuotes.value.toMutableMap()
+        var changed = false
+        for (q in quotes) {
+            val upper = q.instrument.uppercase(Locale.US)
+            val base = ExnessSymbolMapper.normalizeUiBase(q.instrument)
+            val prev = nextMap[upper]
+            if (prev == null || prev.bid != q.bid || prev.ask != q.ask) {
+                nextMap[upper] = q
+                nextMap[base] = q
+                changed = true
+            }
+        }
+        if (changed) {
+            _liveQuotes.value = nextMap
+            _uiState.update { curr -> curr.copy(quotesBySymbol = nextMap) }
+        }
     }
 
     suspend fun refreshAll(symbols: List<String> = DEFAULT_QUOTE_SYMBOLS): Result<Unit> {
@@ -782,6 +810,13 @@ class ExnessApiCoordinator(
         }
     }
 
+    fun updateActiveChartSymbol(symbol: String) {
+        val cleaned = symbol.trim().uppercase(Locale.US)
+        if (cleaned == activeChartSymbol) return
+        activeChartSymbol = cleaned
+        ensureOpenPositionQuotePoller()
+    }
+
     fun updateTrackedOpenSymbols(symbols: Set<String>) {
         trackedLocalOpenSymbols = symbols
             .map { it.trim().uppercase(Locale.US) }
@@ -793,37 +828,49 @@ class ExnessApiCoordinator(
     private fun activeOpenQuoteSymbols(): List<String> {
         val state = _uiState.value
         val remote = state.openPositions.map { it.instrument.trim().uppercase(Locale.US) }
-        return (remote + trackedLocalOpenSymbols)
+        val activeList = if (activeChartSymbol.isNotBlank()) listOf(activeChartSymbol) else emptyList()
+        return (activeList + remote + trackedLocalOpenSymbols)
             .filter { it.isNotBlank() }
             .distinct()
     }
 
     private fun ensureOpenPositionQuotePoller() {
         val st = _uiState.value
-        val shouldPoll = st.isBackendSignedIn &&
+        val symbols = activeOpenQuoteSymbols()
+        val canStream = st.isBackendSignedIn &&
             st.isConnected &&
             st.exnessAuthenticated &&
             st.settings.backendBaseUrl.isNotBlank() &&
-            activeOpenQuoteSymbols().isNotEmpty()
-        if (!shouldPoll) {
+            symbols.isNotEmpty()
+        if (!canStream) {
             stopOpenPositionQuotePoller()
             return
         }
+        val mapped = symbols
+            .map { ExnessSymbolMapper.toExnessInstrument(it, st.availableInstruments) }
+            .filter { it.isNotBlank() }
+            .toSet()
+        quoteWsClient.updateSubscription(st.settings.backendBaseUrl, mapped)
+
         if (openPositionQuoteJob?.isActive == true) return
         openPositionQuoteJob = scope.launch {
             while (true) {
                 val curr = _uiState.value
-                val symbols = activeOpenQuoteSymbols()
-                if (!curr.isBackendSignedIn || !curr.isConnected || !curr.exnessAuthenticated || symbols.isEmpty()) {
+                val currentSyms = activeOpenQuoteSymbols()
+                if (!curr.isBackendSignedIn || !curr.isConnected || !curr.exnessAuthenticated || currentSyms.isEmpty()) {
                     break
                 }
-                refreshQuotes(symbols)
+                // Fallback to REST quote polling only while the WebSocket stream is not active.
+                if (!quoteWsClient.isStreaming.value) {
+                    refreshQuotes(currentSyms)
+                }
                 delay(OPEN_POSITION_QUOTE_POLL_MS)
             }
         }
     }
 
     private fun stopOpenPositionQuotePoller() {
+        quoteWsClient.disconnect()
         openPositionQuoteJob?.cancel()
         openPositionQuoteJob = null
     }

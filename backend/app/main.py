@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
+import time
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, Query, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -16,6 +19,7 @@ from app.auth import (
     register_user,
     revoke_refresh_token,
     rotate_refresh_token,
+    verify_access_token,
 )
 from app.config import Settings, load_settings
 from app.database import Database
@@ -289,6 +293,118 @@ def create_app(
     @app.get("/api/v1/exness/diagnostics", response_model=DiagnosticsResponse, tags=["Exness"])
     async def diagnostics(_user: AuthenticatedUser = Depends(require_user)) -> DiagnosticsResponse:
         return await service.run_diagnostics()
+
+    @app.websocket("/api/v1/exness/ws/quotes")
+    async def ws_market_quotes(websocket: WebSocket) -> None:
+        await websocket.accept()
+        # Authenticate via initial JSON frame so JWTs never appear in URL query logs.
+        try:
+            raw_auth = await asyncio.wait_for(websocket.receive_text(), timeout=8.0)
+            auth_payload = json.loads(raw_auth)
+        except (asyncio.TimeoutError, WebSocketDisconnect, ValueError):
+            await websocket.close(code=4401, reason="Authentication frame required")
+            return
+
+        token = str(auth_payload.get("token") or "").strip() if auth_payload.get("type") == "auth" else ""
+        if not token:
+            await websocket.close(code=4401, reason="Missing access token")
+            return
+
+        db = db_wrapper.session()
+        try:
+            user = verify_access_token(token, active_settings, db)
+        except HTTPException:
+            await websocket.close(code=4401, reason="Invalid or expired access token")
+            return
+        finally:
+            db.close()
+
+        await websocket.send_json({"type": "ready", "user_id": user.uid})
+
+        subscribed: list[str] = []
+        last_sent: dict[str, tuple[str, str]] = {}
+        stop_event = asyncio.Event()
+
+        async def reader_loop() -> None:
+            nonlocal subscribed
+            try:
+                while not stop_event.is_set():
+                    raw_msg = await websocket.receive_text()
+                    try:
+                        msg = json.loads(raw_msg)
+                    except ValueError:
+                        continue
+                    msg_type = msg.get("type")
+                    if msg_type == "subscribe":
+                        items = msg.get("instruments") or []
+                        if isinstance(items, list):
+                            cleaned = [
+                                str(sym).strip()
+                                for sym in items
+                                if isinstance(sym, str) and sym.strip()
+                            ]
+                            subscribed = list(dict.fromkeys(cleaned))[:25]
+                            last_sent.clear()
+                    elif msg_type == "unsubscribe":
+                        items = msg.get("instruments") or []
+                        if isinstance(items, list):
+                            remove_set = {str(sym).strip().upper() for sym in items if isinstance(sym, str)}
+                            subscribed = [s for s in subscribed if s.upper() not in remove_set]
+                            for sym in list(last_sent.keys()):
+                                if sym.upper() in remove_set:
+                                    last_sent.pop(sym, None)
+                    elif msg_type == "ping":
+                        await websocket.send_json({"type": "pong", "ts_ms": int(time.time() * 1000)})
+            except WebSocketDisconnect:
+                stop_event.set()
+            except Exception:
+                stop_event.set()
+
+        async def stream_loop() -> None:
+            try:
+                while not stop_event.is_set():
+                    active_syms = list(subscribed)
+                    if not active_syms:
+                        await asyncio.sleep(0.25)
+                        continue
+                    try:
+                        quotes = await service.get_quotes(active_syms)
+                    except Exception:
+                        await asyncio.sleep(1.5)
+                        continue
+
+                    changed: list[dict[str, object]] = []
+                    for q in quotes:
+                        key = q.instrument.upper()
+                        pair = (q.bid, q.ask)
+                        if last_sent.get(key) != pair:
+                            last_sent[key] = pair
+                            changed.append(
+                                {
+                                    "instrument": q.instrument,
+                                    "bid": q.bid,
+                                    "ask": q.ask,
+                                    "spread_points": q.spread_points,
+                                    "timestamp_ms": q.timestamp_ms,
+                                }
+                            )
+                    if changed:
+                        await websocket.send_json({"type": "quotes", "quotes": changed})
+                    await asyncio.sleep(0.75)
+            except WebSocketDisconnect:
+                stop_event.set()
+            except Exception:
+                stop_event.set()
+
+        reader_task = asyncio.create_task(reader_loop())
+        stream_task = asyncio.create_task(stream_loop())
+        try:
+            await stop_event.wait()
+        finally:
+            stop_event.set()
+            reader_task.cancel()
+            stream_task.cancel()
+            await asyncio.gather(reader_task, stream_task, return_exceptions=True)
 
     return app
 

@@ -749,7 +749,12 @@ private fun SideCandleAuthenticatedApp(
                                     onDismissOrderFeedback = viewModel::dismissOrderFeedback,
                                     onToggleFavorite = ::handleToggleFavorite,
                                     exnessReady = exnessMode.isConnected,
-                                    exnessModeBadge = exnessMode.badgeLabel
+                                    exnessModeBadge = exnessMode.badgeLabel,
+                                    liveMarksFlow = viewModel.liveMarksFlow,
+                                    liveEquityFlow = viewModel.liveEquityFlow,
+                                    pendingClosingIdsFlow = viewModel.pendingClosingIdsFlow,
+                                    pendingOrderSideFlow = viewModel.pendingOrderSideFlow,
+                                    isQuoteStreamingFlow = viewModel.isQuoteStreamingFlow
                                 )
                             }
 
@@ -917,7 +922,10 @@ private fun SideCandleAuthenticatedApp(
                                     onCloseHedgeBasketPair = viewModel::closeHedgeBasketPair,
                                     onEditHedgeRules = {
                                         navController.navigate(SideCandleRoutes.HEDGE_BOT)
-                                    }
+                                    },
+                                    liveMarksFlow = viewModel.liveMarksFlow,
+                                    liveEquityFlow = viewModel.liveEquityFlow,
+                                    pendingClosingIdsFlow = viewModel.pendingClosingIdsFlow
                                 )
                             }
 

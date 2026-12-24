@@ -48,8 +48,18 @@ class AutoTradingOrchestrator(
     )
     val backendClient = BrokerBackendClient()
 
-    val livePositionMarkTracker = LivePositionMarkTracker()
+    val livePositionMarkTracker = LivePositionMarkTracker(throttleScope = scope)
     val liveOpenPositions: StateFlow<List<BrokerPositionEntity>> = livePositionMarkTracker.livePositions
+    val liveMarksById: StateFlow<Map<Long, LivePositionMark>> = livePositionMarkTracker.uiMarksById
+
+    private val _liveEquityOverlay = MutableStateFlow<LiveEquityOverlay?>(null)
+    val liveEquityOverlay: StateFlow<LiveEquityOverlay?> = _liveEquityOverlay.asStateFlow()
+
+    private val _pendingClosingIds = MutableStateFlow<Set<Long>>(emptySet())
+    val pendingClosingIds: StateFlow<Set<Long>> = _pendingClosingIds.asStateFlow()
+
+    private val _pendingOrderSide = MutableStateFlow<String?>(null)
+    val pendingOrderSide: StateFlow<String?> = _pendingOrderSide.asStateFlow()
 
     @Volatile
     private var latestExnessSnapshot: BrokerAccountSnapshot = BrokerAccountSnapshot()
@@ -106,6 +116,12 @@ class AutoTradingOrchestrator(
                 refreshMarksInternal(symbolFilter = null, overrideChartTick = null)
             }
         }
+        scope.launch {
+            livePositionMarkTracker.livePositions.collect { marked ->
+                _liveEquityOverlay.value = livePositionMarkTracker.computeEquityOverlay(latestExnessSnapshot, marked)
+                _accountSnapshot.value = livePositionMarkTracker.applyLiveEquity(latestExnessSnapshot, marked)
+            }
+        }
     }
 
     fun recordBotActivity(
@@ -155,8 +171,28 @@ class AutoTradingOrchestrator(
             repo.state.collect { exState ->
                 val base = brokerEngine.accountManager.updateFromExness(exState)
                 latestExnessSnapshot = base
+                val marked = livePositionMarkTracker.livePositions.value
+                _liveEquityOverlay.value = livePositionMarkTracker.computeEquityOverlay(base, marked)
+                _accountSnapshot.value = livePositionMarkTracker.applyLiveEquity(base, marked)
+            }
+        }
+        scope.launch(Dispatchers.Default) {
+            repo.coordinator.liveQuotes.collect {
                 refreshMarksInternal(symbolFilter = null, overrideChartTick = null)
             }
+        }
+    }
+
+    fun updateActiveChartSymbol(symbol: String) {
+        brokerEngine.exnessRepositoryProvider()?.coordinator?.updateActiveChartSymbol(symbol)
+    }
+
+    suspend fun <T> withPendingOrderSide(side: String, block: suspend () -> T): T {
+        _pendingOrderSide.value = side.uppercase(Locale.US)
+        return try {
+            block()
+        } finally {
+            _pendingOrderSide.value = null
         }
     }
 
@@ -317,7 +353,12 @@ class AutoTradingOrchestrator(
         )
 
         _lastOrderLifecycleState.value = "SUBMITTING"
-        val response = brokerEngine.placeOrder(req)
+        _pendingOrderSide.value = dir
+        val response = try {
+            brokerEngine.placeOrder(req)
+        } finally {
+            _pendingOrderSide.value = null
+        }
         publishOrderFeedback(normSymbol, dir, response)
 
         if (response.outcome == BrokerExecutionOutcome.EXECUTED) {
@@ -356,23 +397,37 @@ class AutoTradingOrchestrator(
     }
 
     suspend fun closePosition(positionId: Long): BrokerCloseResult {
-        val result = brokerEngine.closePosition(positionId)
+        _pendingClosingIds.update { it + positionId }
+        val result = try {
+            brokerEngine.closePosition(positionId)
+        } finally {
+            _pendingClosingIds.update { it - positionId }
+        }
         if (result.success) {
             _lastExecutionBanner.value = result.message
             recordBotActivity("ORDER", "CLOSE", result.message, "SUCCESS")
             repository.appendLog(LogLevel.INFO, "BROKER", result.message)
             refreshAccountSnapshot()
+        } else {
+            _lastExecutionBanner.value = result.message
         }
         return result
     }
 
     suspend fun partialClosePosition(positionId: Long, closeVolume: Double): BrokerCloseResult {
-        val result = brokerEngine.partialClosePosition(positionId, closeVolume)
+        _pendingClosingIds.update { it + positionId }
+        val result = try {
+            brokerEngine.partialClosePosition(positionId, closeVolume)
+        } finally {
+            _pendingClosingIds.update { it - positionId }
+        }
         if (result.success) {
             _lastExecutionBanner.value = result.message
             recordBotActivity("ORDER", "PARTIAL_CLOSE", result.message, "SUCCESS")
             repository.appendLog(LogLevel.INFO, "BROKER", result.message)
             refreshAccountSnapshot()
+        } else {
+            _lastExecutionBanner.value = result.message
         }
         return result
     }
