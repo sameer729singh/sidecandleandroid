@@ -13,20 +13,24 @@ supabase secrets set \
   EXNESS_ACCOUNT_ID="21000216242" \
   JWT_SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')" \
   FIREBASE_PROJECT_ID="alertview-38nqk" \
+  SUPABASE_URL="https://qraboebvtempzlwyghxp.supabase.co" \
+  SUPABASE_SECRET_KEY="your_rotated_supabase_secret_key" \
   ALLOWED_USER_EMAILS="you@gmail.com"
 ```
 
 Optional overrides:
 - `EXNESS_PRIMARY_GATEWAY` (default `api.exness.com`)
 - `EXNESS_FALLBACK_GATEWAY` (default `api.exness-api.com`)
-- `SUPABASE_URL` & `SUPABASE_SERVICE_ROLE_KEY` (auto-provided by Supabase Edge Functions; enables optional user/audit sync to Postgres tables)
+- `SUPABASE_JWKS_URL` = `https://qraboebvtempzlwyghxp.supabase.co/auth/v1/.well-known/jwks.json` *(only needed if switching from Firebase Google Sign-In to Supabase Auth)*
+
+> **Note on `@supabase/server`**: This Edge Function runs on Deno 2 (no `npm install` needed in this Android repo). If you later add endpoints authenticated with Supabase Auth instead of Firebase Google Sign-In, import it directly via `import { withSupabase } from "npm:@supabase/server@1";`.
 
 ## Deploy
 
 ```bash
 # 1. Login and link your Supabase project
 supabase login
-supabase link --project-ref <your-project-ref>
+supabase link --project-ref qraboebvtempzlwyghxp
 
 # 2. (Optional) Apply the Postgres schema with RLS enabled
 supabase db push
@@ -37,12 +41,12 @@ supabase functions deploy api --no-verify-jwt
 
 Your backend HTTPS URL for Side Candle is:
 ```
-https://<your-project-ref>.supabase.co/functions/v1/api
+https://qraboebvtempzlwyghxp.supabase.co/functions/v1/api
 ```
 
 Verify health:
 ```bash
-curl https://<your-project-ref>.supabase.co/functions/v1/api/health
+curl https://qraboebvtempzlwyghxp.supabase.co/functions/v1/api/health
 ```
 
 > **WebSocket Note**: Supabase Edge Functions are short-lived HTTPS endpoints and do not proxy persistent Exness WebSockets (`/api/v1/exness/ws/quotes` returns `501`). Side Candle's Android app automatically falls back to fast REST `/quotes` polling.

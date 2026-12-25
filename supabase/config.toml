@@ -7,9 +7,9 @@
 #   supabase functions deploy api --no-verify-jwt
 #
 # Public URL:
-#   https://<project-ref>.supabase.co/functions/v1/api
+#   https://qraboebvtempzlwyghxp.supabase.co/functions/v1/api
 
-project_id = "side-candle"
+project_id = "qraboebvtempzlwyghxp"
 
 [api]
 enabled = true

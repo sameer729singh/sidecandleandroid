@@ -43,8 +43,9 @@ export function scrubSecrets(raw) {
   if (!raw) return "";
   return String(raw)
     .replace(/exnsk-[A-Za-z0-9_-]{6,}/gi, "exnsk-[REDACTED]")
+    .replace(/sb_secret_[A-Za-z0-9_-]{6,}/gi, "sb_secret_[REDACTED]")
     .replace(/\b[0-9a-fA-F]{64,128}\b/g, "[SECRET_REDACTED]")
-    .replace(/(EXN-(?:API-KEY|SIGN|DATA)|Authorization)\s*[:=]\s*(?:Bearer\s+)?[^\s,;]+/gi, "$1=[REDACTED]");
+    .replace(/(EXN-(?:API-KEY|SIGN|DATA)|Authorization|apikey)\s*[:=]\s*(?:Bearer\s+)?[^\s,;]+/gi, "$1=[REDACTED]");
 }
 
 function bytesToHex(bytes) {
@@ -421,18 +422,26 @@ export function createFirebaseVerifier(fetchImpl = fetch) {
 
 // ── Optional Supabase Postgres REST sync (service role only) ──────────────────
 
+function buildSupabaseAdminHeaders(adminKey, prefer) {
+  const headers = {
+    apikey: adminKey,
+    "Content-Type": "application/json",
+    Prefer: prefer,
+  };
+  // New opaque sb_secret_ keys are sent via apikey only; legacy JWT service_role keys use Bearer too.
+  if (!adminKey.startsWith("sb_secret_")) {
+    headers.Authorization = `Bearer ${adminKey}`;
+  }
+  return headers;
+}
+
 async function persistUserBestEffort(fetchImpl, cfg, user) {
   if (!cfg.supabaseUrl || !cfg.supabaseServiceRoleKey) return;
   try {
     const safeUrl = validateRemoteHttpsUrl(cfg.supabaseUrl);
     await fetchImpl(`${safeUrl}/rest/v1/sidecandle_users?on_conflict=id`, {
       method: "POST",
-      headers: {
-        apikey: cfg.supabaseServiceRoleKey,
-        Authorization: `Bearer ${cfg.supabaseServiceRoleKey}`,
-        "Content-Type": "application/json",
-        Prefer: "resolution=merge-duplicates,return=minimal",
-      },
+      headers: buildSupabaseAdminHeaders(cfg.supabaseServiceRoleKey, "resolution=merge-duplicates,return=minimal"),
       body: JSON.stringify({
         id: user.id,
         email: user.email,
@@ -453,12 +462,7 @@ async function logAuditBestEffort(fetchImpl, cfg, userId, action, instrument = n
     const safeUrl = validateRemoteHttpsUrl(cfg.supabaseUrl);
     await fetchImpl(`${safeUrl}/rest/v1/sidecandle_audit_logs`, {
       method: "POST",
-      headers: {
-        apikey: cfg.supabaseServiceRoleKey,
-        Authorization: `Bearer ${cfg.supabaseServiceRoleKey}`,
-        "Content-Type": "application/json",
-        Prefer: "return=minimal",
-      },
+      headers: buildSupabaseAdminHeaders(cfg.supabaseServiceRoleKey, "return=minimal"),
       body: JSON.stringify({
         user_id: userId,
         action,
@@ -488,7 +492,9 @@ function loadConfig(getEnv) {
     jwtSecretKey: String(getEnv("JWT_SECRET_KEY") || "").trim(),
     firebaseProjectId: String(getEnv("FIREBASE_PROJECT_ID") || "").trim(),
     supabaseUrl: String(getEnv("SUPABASE_URL") || "").trim(),
-    supabaseServiceRoleKey: String(getEnv("SUPABASE_SERVICE_ROLE_KEY") || "").trim(),
+    supabaseServiceRoleKey: String(
+      getEnv("SUPABASE_SECRET_KEY") || getEnv("SUPABASE_SERVICE_ROLE_KEY") || "",
+    ).trim(),
     allowedEmails,
     accessTokenExpireMinutes: Number(getEnv("ACCESS_TOKEN_EXPIRE_MINUTES") || 15) || 15,
     refreshTokenExpireDays: Number(getEnv("REFRESH_TOKEN_EXPIRE_DAYS") || 30) || 30,

@@ -74,11 +74,13 @@ test("URL validation blocks HTTP, localhost, and private IPs; scrubber redacts k
   assert.throws(() => validateRemoteHttpsUrl("https://192.168.1.10"));
 
   const scrubbed = scrubSecrets(
-    `Failed exnsk-abcd123456 key=${"a".repeat(128)} Authorization: Bearer secret123`,
+    `Failed exnsk-abcd123456 sb_secret_fake123456 key=${"a".repeat(128)} Authorization: Bearer secret123 apikey: tok999`,
   );
   assert.ok(!scrubbed.includes("abcd123456"));
+  assert.ok(!scrubbed.includes("fake123456"));
   assert.ok(!scrubbed.includes("a".repeat(64)));
   assert.ok(!scrubbed.includes("secret123"));
+  assert.ok(!scrubbed.includes("tok999"));
 });
 
 test("Firebase RS256 JWK verifier validates real signed tokens and enforces claims", async () => {
