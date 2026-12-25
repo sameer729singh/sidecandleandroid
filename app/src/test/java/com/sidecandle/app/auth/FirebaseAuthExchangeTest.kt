@@ -55,12 +55,12 @@ class FirebaseAuthExchangeTest {
 
         val apiClient = AuthApiClient(httpClient = client)
         val result = apiClient.exchangeFirebaseToken(
-            baseUrl = "https://sidecandleandroid.netlify.app",
+            baseUrl = "https://sidecandleandroid.supabase.co/functions/v1/api",
             idToken = "fake-firebase-id-token"
         )
 
         assertTrue(result.isSuccess)
-        assertEquals("/api/v1/auth/firebase", capturedPath)
+        assertEquals("/functions/v1/api/api/v1/auth/firebase", capturedPath)
         assertTrue(capturedBody.contains("\"id_token\":\"fake-firebase-id-token\""))
         val tokens = result.getOrThrow()
         assertEquals("jwt-access-123", tokens.accessToken)
@@ -97,7 +97,7 @@ class FirebaseAuthExchangeTest {
 
         val apiClient = AuthApiClient(httpClient = client)
         val result = apiClient.exchangeFirebaseToken(
-            baseUrl = "https://sidecandleandroid.netlify.app",
+            baseUrl = "https://sidecandleandroid.supabase.co/functions/v1/api",
             idToken = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature123"
         )
 

@@ -126,13 +126,15 @@ object AuthValidation {
             )
         }
         if (trimmed.contains("YOUR_CLOUD_RUN_BACKEND", ignoreCase = true) ||
-            trimmed.contains("YOUR_NETLIFY_BACKEND", ignoreCase = true) ||
-            trimmed.contains("your-site.netlify.app", ignoreCase = true)
+            trimmed.contains("YOUR_SUPABASE_PROJECT", ignoreCase = true) ||
+            trimmed.contains("your-project-ref.supabase.co", ignoreCase = true)
         ) {
             throw IllegalArgumentException("Replace the placeholder with your real HTTPS backend URL.")
         }
         val withSchemeCheck = if (!trimmed.contains("://") && trimmed.contains('.') && !trimmed.contains(' ')) {
-            throw IllegalArgumentException("Start the URL with https:// (for example, https://your-site.netlify.app).")
+            throw IllegalArgumentException(
+                "Start the URL with https:// (for example, https://<project-ref>.supabase.co/functions/v1/api)."
+            )
         } else {
             trimmed
         }
@@ -144,7 +146,7 @@ object AuthValidation {
         val authority = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
         val hostPart = authority.substringBefore(':').lowercase(Locale.US)
         if (hostPart.isBlank() || hostPart.contains(' ') || !hostPart.contains('.')) {
-            throw IllegalArgumentException("Invalid backend URL. Use https://your-site.netlify.app")
+            throw IllegalArgumentException("Invalid backend URL. Use https://<project-ref>.supabase.co/functions/v1/api")
         }
         if (hostPart == "localhost" || hostPart.endsWith(".local") || hostPart.endsWith(".localhost")) {
             throw IllegalArgumentException("Use a deployed HTTPS backend URL (localhost is blocked).")
@@ -161,7 +163,18 @@ object AuthValidation {
         } else {
             ""
         }
-        return "https://$hostPart$portSuffix"
+        val rawPath = if (afterScheme.contains('/')) {
+            "/" + afterScheme.substringAfter('/').substringBefore('?').substringBefore('#').trimEnd('/')
+        } else {
+            ""
+        }
+        val normalizedPath = rawPath.removeSuffix("/health").trimEnd('/')
+        val preservedPath = if (normalizedPath.startsWith("/functions/v1/", ignoreCase = true)) {
+            normalizedPath
+        } else {
+            ""
+        }
+        return "https://$hostPart$portSuffix$preservedPath"
     }
 
     private fun isPrivateOrLoopbackIpv4(host: String): Boolean {

@@ -272,12 +272,12 @@ fun ExnessConnectionSettingsSection(
             OutlinedTextField(
                 value = backendUrlInput,
                 onValueChange = { backendUrlInput = it },
-                label = { Text("Netlify Backend HTTPS URL") },
-                placeholder = { Text("https://your-site.netlify.app") },
+                label = { Text("Supabase Edge Function URL") },
+                placeholder = { Text("https://your-project-ref.supabase.co/functions/v1/api") },
                 isError = backendUrlError != null,
                 supportingText = {
                     Text(
-                        text = backendUrlError ?: "Exness API keys remain strictly in your Netlify env vars.",
+                        text = backendUrlError ?: "Exness API keys remain strictly in your Supabase Secrets.",
                         color = if (backendUrlError != null) palette.coral else palette.textMuted
                     )
                 },

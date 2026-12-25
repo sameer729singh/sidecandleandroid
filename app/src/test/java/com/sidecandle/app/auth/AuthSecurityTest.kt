@@ -30,8 +30,12 @@ class AuthSecurityTest {
     @Test
     fun backendUrlValidation_allowsPublicHttpsAndBlocksUnsafeUrls() {
         assertEquals(
-            "https://sidecandle-api.netlify.app",
-            AuthValidation.validateHttpsBackendUrl("https://sidecandle-api.netlify.app/")
+            "https://sidecandle-api.supabase.co/functions/v1/api",
+            AuthValidation.validateHttpsBackendUrl("https://sidecandle-api.supabase.co/functions/v1/api/")
+        )
+        assertEquals(
+            "https://sidecandle-api.supabase.co/functions/v1/api",
+            AuthValidation.validateHttpsBackendUrl("https://sidecandle-api.supabase.co/functions/v1/api/health")
         )
         assertEquals(
             "https://api.example.com:8443",
@@ -40,17 +44,17 @@ class AuthSecurityTest {
 
         val rejected = listOf(
             "",
-            "http://sidecandle-api.netlify.app",
+            "http://sidecandle-api.supabase.co/functions/v1/api",
             "https://localhost:8443",
             "https://127.0.0.1:8000",
             "https://192.168.1.50:8000",
             "https://10.0.0.5:8000",
             "https://172.16.0.10",
-            "sidecandle-api.netlify.app",
+            "sidecandle-api.supabase.co/functions/v1/api",
             "exnsk-1234567890abcdef",
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-            "https://YOUR_NETLIFY_BACKEND.netlify.app",
-            "https://your-site.netlify.app"
+            "https://YOUR_SUPABASE_PROJECT.supabase.co/functions/v1/api",
+            "https://your-project-ref.supabase.co/functions/v1/api"
         )
         rejected.forEach { bad ->
             val thrown = runCatching { AuthValidation.validateHttpsBackendUrl(bad) }.exceptionOrNull()
@@ -125,8 +129,8 @@ class AuthSecurityTest {
         assertFalse(offline.isHealthy)
 
         assertEquals(
-            "https://sidecandleandroid.netlify.app",
-            AuthValidation.validateHttpsBackendUrl("https://sidecandleandroid.netlify.app/health")
+            "https://sidecandleandroid.supabase.co/functions/v1/api",
+            AuthValidation.validateHttpsBackendUrl("https://sidecandleandroid.supabase.co/functions/v1/api/health")
         )
     }
 }

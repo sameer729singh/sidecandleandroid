@@ -8,19 +8,19 @@ import org.junit.Test
 class ExnessReadOnlyTest {
 
     @Test
-    fun netlifyUrlValidation_allowsHttpsAndBlocksHttpLocalhostPrivatePlaceholderAndKeys() {
+    fun supabaseUrlValidation_allowsHttpsAndBlocksHttpLocalhostPrivatePlaceholderAndKeys() {
         assertEquals(
-            "https://my-exness-demo.netlify.app",
-            ExnessReadOnlyClient.validateBackendHttpsUrl("https://my-exness-demo.netlify.app/")
+            "https://my-exness-demo.supabase.co/functions/v1/api",
+            ExnessReadOnlyClient.validateBackendHttpsUrl("https://my-exness-demo.supabase.co/functions/v1/api/")
         )
         listOf(
             "",
-            "http://my-exness-demo.netlify.app",
+            "http://my-exness-demo.supabase.co/functions/v1/api",
             "https://localhost:3000",
             "https://127.0.0.1:3000",
             "https://192.168.1.5",
-            "https://YOUR-SITE.netlify.app",
-            "my-exness-demo.netlify.app",
+            "https://YOUR-PROJECT.supabase.co/functions/v1/api",
+            "my-exness-demo.supabase.co/functions/v1/api",
             "exnsk-1234567890abcdef",
             "a".repeat(128)
         ).forEach { bad ->
@@ -31,7 +31,7 @@ class ExnessReadOnlyTest {
 
     @Test
     fun appTokenValidation_requires24CharsAndRejectsExnessKeys() {
-        val validToken = "netlify_app_token_1234567890"
+        val validToken = "supabase_app_token_1234567890"
         assertEquals(validToken, ExnessReadOnlyClient.validateAppToken(validToken))
 
         listOf(
@@ -59,7 +59,7 @@ class ExnessReadOnlyTest {
 
     @Test
     fun secretScrubber_redactsAppTokenKeysHexAndBearerHeaders() {
-        val token = "super_secret_netlify_token_987654"
+        val token = "super_secret_supabase_token_987654"
         val raw = "token=$token key=exnsk-abcdef123456 hex=${"d".repeat(128)} Authorization: Bearer abc.def.ghi"
         val cleaned = ExnessReadOnlySecurity.scrub(raw, token)
         assertFalse(cleaned.contains(token))
@@ -78,7 +78,7 @@ class ExnessReadOnlyTest {
     }
 
     @Test
-    fun okHttpClient_uses60SecondTimeoutForNetlifyColdStarts() {
+    fun okHttpClient_uses60SecondTimeoutForSupabaseColdStarts() {
         val client = ExnessReadOnlyClient.defaultOkHttpClient()
         assertEquals(60_000, client.connectTimeoutMillis)
         assertEquals(60_000, client.readTimeoutMillis)

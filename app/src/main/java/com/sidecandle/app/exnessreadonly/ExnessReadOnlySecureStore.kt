@@ -14,7 +14,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Hardware-backed Android Keystore AES-256-GCM encrypted store for the user's
- * Netlify HTTPS URL and APP_TOKEN. Never stores Exness API keys or secrets.
+ * Supabase HTTPS URL and APP_TOKEN. Never stores Exness API keys or secrets.
  */
 class ExnessReadOnlySecureStore(context: Context) {
 

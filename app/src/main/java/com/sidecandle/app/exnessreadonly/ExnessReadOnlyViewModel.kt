@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * ViewModel for the strictly read-only Exness Demo screens backed by the user's Netlify Function.
+ * ViewModel for the strictly read-only Exness Demo screens backed by the user's Supabase Edge Function.
  * Zero buy/sell/transfer/deposit logic and zero Exness API key storage.
  */
 class ExnessReadOnlyViewModel(
@@ -40,7 +40,7 @@ class ExnessReadOnlyViewModel(
             statusMessage = if (config.isConfigured) {
                 "Encrypted credentials loaded for ${config.backendUrl}. Read-only mode active."
             } else {
-                "Enter your Netlify HTTPS URL and APP_TOKEN to store them encrypted on this device."
+                "Enter your Supabase Edge Function URL and APP_TOKEN to store them encrypted on this device."
             }
         )
     )
@@ -58,7 +58,7 @@ class ExnessReadOnlyViewModel(
         if (urlResult.isFailure) {
             _uiState.update {
                 it.copy(
-                    statusMessage = urlResult.exceptionOrNull()?.message ?: "Invalid Netlify HTTPS URL.",
+                    statusMessage = urlResult.exceptionOrNull()?.message ?: "Invalid Supabase HTTPS URL.",
                     statusIsError = true
                 )
             }
@@ -220,7 +220,7 @@ class ExnessReadOnlyViewModel(
         _uiState.update {
             it.copy(
                 selectedTab = ExnessReadOnlyTab.SETTINGS,
-                statusMessage = "Save your Netlify HTTPS URL and APP_TOKEN in Settings first.",
+                statusMessage = "Save your Supabase Edge Function URL and APP_TOKEN in Settings first.",
                 statusIsError = true
             )
         }

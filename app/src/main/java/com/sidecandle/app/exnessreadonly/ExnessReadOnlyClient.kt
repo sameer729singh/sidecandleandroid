@@ -21,7 +21,7 @@ import java.util.concurrent.TimeUnit
  *  - GET /instruments
  *  - GET /candles?instrument=SYMBOL&timeframe=M5
  *
- * Uses a 60-second timeout for Netlify Function cold starts, HTTPS-only URL enforcement,
+ * Uses a 60-second timeout for Supabase Edge Function cold starts, HTTPS-only URL enforcement,
  * Authorization: Bearer <APP_TOKEN>, and zero hardcoded credentials or write methods.
  */
 class ExnessReadOnlyClient(
@@ -89,17 +89,17 @@ class ExnessReadOnlyClient(
             } catch (e: SocketTimeoutException) {
                 throw ExnessReadOnlyException(
                     httpStatus = null,
-                    message = "Request timed out after 60 seconds. Your Netlify Function may still be warming up—please tap Retry."
+                    message = "Request timed out after 60 seconds. Your Supabase Edge Function may still be warming up—please tap Retry."
                 )
             } catch (e: InterruptedIOException) {
                 throw ExnessReadOnlyException(
                     httpStatus = null,
-                    message = "Connection timed out after 60 seconds. Check your Netlify site status and tap Retry."
+                    message = "Connection timed out after 60 seconds. Check your Supabase project status and tap Retry."
                 )
             } catch (e: UnknownHostException) {
                 throw ExnessReadOnlyException(
                     httpStatus = null,
-                    message = "Could not reach that hostname. Double-check your https://...netlify.app URL."
+                    message = "Could not reach that hostname. Double-check your https://...supabase.co/functions/v1/api URL."
                 )
             } catch (e: Exception) {
                 val safeMsg = ExnessReadOnlySecurity.scrub(e.message ?: "Network error.", safeToken)
@@ -112,11 +112,11 @@ class ExnessReadOnlyClient(
         val parsed = runCatching { JSONObject(bodyRaw) }.getOrNull()
         val serverErr = parsed?.optString("error").orEmpty()
         return when (status) {
-            401 -> "Unauthorized (HTTP 401). Make sure APP_TOKEN matches the value set in Netlify."
-            404 -> "Endpoint not found (HTTP 404). Make sure your Netlify site is deployed with the read-only handler."
+            401 -> "Unauthorized (HTTP 401). Make sure APP_TOKEN matches the value set in Supabase Secrets."
+            404 -> "Endpoint not found (HTTP 404). Make sure your Supabase Edge Function is deployed."
             405 -> "Method blocked (HTTP 405). This endpoint is strictly read-only (GET only)."
             429 -> "Rate limited by Exness (HTTP 429). Wait a few seconds and tap Retry."
-            502 -> "Exness request failed via Netlify (HTTP 502). Check the JSON detail below or Netlify Function logs."
+            502 -> "Exness request failed via Supabase (HTTP 502). Check the JSON detail below or Supabase Function logs."
             else -> if (serverErr.isNotBlank()) "HTTP $status: $serverErr" else "Server returned HTTP $status."
         }
     }
@@ -142,47 +142,51 @@ class ExnessReadOnlyClient(
         fun validateBackendHttpsUrl(rawUrl: String): String {
             val trimmed = rawUrl.trim().trimEnd('/')
             if (trimmed.isBlank()) {
-                throw IllegalArgumentException("Enter your Netlify HTTPS URL first (e.g., https://your-site.netlify.app).")
+                throw IllegalArgumentException("Enter your Supabase Edge Function URL first (e.g., https://<project-ref>.supabase.co/functions/v1/api).")
             }
             if (ExnessReadOnlySecurity.looksLikeExnessCredential(trimmed)) {
                 throw IllegalArgumentException(
-                    "That looks like an Exness API key or secret, not a server URL. Keep Exness keys strictly in Netlify env vars."
+                    "That looks like an Exness API key or secret, not a server URL. Keep Exness keys strictly in Supabase Secrets."
                 )
             }
             if (trimmed.contains("YOUR-APP", ignoreCase = true) ||
                 trimmed.contains("YOUR_APP", ignoreCase = true) ||
                 trimmed.contains("YOUR-SITE", ignoreCase = true) ||
-                trimmed.contains("YOUR_SITE", ignoreCase = true)
+                trimmed.contains("YOUR_SITE", ignoreCase = true) ||
+                trimmed.contains("YOUR-PROJECT", ignoreCase = true) ||
+                trimmed.contains("YOUR_PROJECT", ignoreCase = true)
             ) {
-                throw IllegalArgumentException("Replace the placeholder with your real Netlify https://...netlify.app URL.")
+                throw IllegalArgumentException("Replace the placeholder with your real Supabase https://<project-ref>.supabase.co/functions/v1/api URL.")
             }
             if (!trimmed.contains("://") && trimmed.contains('.') && !trimmed.contains(' ')) {
-                throw IllegalArgumentException("Include https:// at the start (e.g., https://your-site.netlify.app).")
+                throw IllegalArgumentException("Include https:// at the start (e.g., https://<project-ref>.supabase.co/functions/v1/api).")
             }
             val parsed = trimmed.toHttpUrlOrNull()
-                ?: throw IllegalArgumentException("Invalid backend URL. Paste your https://...netlify.app URL.")
+                ?: throw IllegalArgumentException("Invalid backend URL. Paste your https://<project-ref>.supabase.co/functions/v1/api URL.")
             if (!parsed.isHttps) {
                 throw IllegalArgumentException("Backend URL must use HTTPS (https://...).")
             }
             val host = parsed.host.lowercase(Locale.US)
             if (host == "localhost" || host.endsWith(".local") || host.endsWith(".localhost")) {
-                throw IllegalArgumentException("Use your public Netlify HTTPS URL (localhost is blocked).")
+                throw IllegalArgumentException("Use your public Supabase HTTPS URL (localhost is blocked).")
             }
             if (isPrivateOrLoopbackIp(host)) {
-                throw IllegalArgumentException("Private or loopback IPs are blocked. Use your public Netlify HTTPS URL.")
+                throw IllegalArgumentException("Private or loopback IPs are blocked. Use your public Supabase HTTPS URL.")
             }
             val portPart = if (parsed.port != 443) ":${parsed.port}" else ""
-            return "https://${parsed.host}$portPart"
+            val cleanPath = parsed.encodedPath.trimEnd('/')
+            val preservedPath = if (cleanPath.startsWith("/functions/v1/", ignoreCase = true)) cleanPath else ""
+            return "https://${parsed.host}$portPart$preservedPath"
         }
 
         fun validateAppToken(rawToken: String): String {
             val trimmed = rawToken.trim()
             if (trimmed.isBlank()) {
-                throw IllegalArgumentException("Enter your APP_TOKEN (24+ characters) set in Netlify environment variables.")
+                throw IllegalArgumentException("Enter your APP_TOKEN (24+ characters) set in Supabase Edge Function Secrets.")
             }
             if (ExnessReadOnlySecurity.looksLikeExnessCredential(trimmed)) {
                 throw IllegalArgumentException(
-                    "Do NOT enter your Exness API key or secret here. Enter the separate APP_TOKEN you set in Netlify."
+                    "Do NOT enter your Exness API key or secret here. Enter the separate APP_TOKEN you set in Supabase Secrets."
                 )
             }
             if (trimmed.length < ExnessReadOnlyConfig.MIN_APP_TOKEN_LENGTH) {

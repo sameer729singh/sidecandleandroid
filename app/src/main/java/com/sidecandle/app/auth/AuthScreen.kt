@@ -108,7 +108,7 @@ fun GoogleSignInAuthScreen(
             FirebaseGoogleAuthHelper.signOutFirebaseOnly()
             val detail = when {
                 err is AuthApiException && err.httpStatus == 404 ->
-                    "Backend /api/v1/auth/firebase returned 404. Redeploy your Netlify site with netlify/functions/api.js."
+                    "Backend /api/v1/auth/firebase returned 404. Deploy supabase/functions/api with --no-verify-jwt."
                 else -> err.message ?: "Backend verification failed. Please retry."
             }
             errorMessage = AuthValidation.scrubSensitive(detail)
@@ -444,8 +444,8 @@ fun GoogleSignInAuthScreen(
                                     backendUrl = it
                                     healthStatus = null
                                 },
-                                label = { Text("Netlify Backend HTTPS URL") },
-                                placeholder = { Text("https://your-site.netlify.app") },
+                                label = { Text("Supabase Edge Function URL") },
+                                placeholder = { Text("https://your-project-ref.supabase.co/functions/v1/api") },
                                 singleLine = true,
                                 isError = urlInlineError != null,
                                 supportingText = urlInlineError?.let { msg -> { Text(msg, color = palette.coral) } },

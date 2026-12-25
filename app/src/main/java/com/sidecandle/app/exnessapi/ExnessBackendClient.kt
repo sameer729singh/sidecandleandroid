@@ -408,27 +408,30 @@ class ExnessBackendClient(
                 ?.message
         }
 
-        /** Validates the FastAPI backend URL is strictly HTTPS and not a secret, localhost, or private IP. */
+        /** Validates the backend URL is strictly HTTPS and not a secret, localhost, or private IP. */
         fun validateBackendHttpsUrl(rawUrl: String): String {
             val trimmed = rawUrl.trim().trimEnd('/')
             if (trimmed.isBlank()) {
-                throw IllegalArgumentException("Enter your deployed FastAPI HTTPS URL first.")
+                throw IllegalArgumentException("Enter your deployed Supabase Edge Function URL first.")
             }
             if (ExnessSecretScrubber.looksLikeExnessCredential(trimmed)) {
                 throw IllegalArgumentException(
                     "That looks like an Exness API key or secret, not a server URL. " +
-                        "Keep keys strictly on your Cloud Run FastAPI backend and paste its https://... URL here."
+                        "Keep keys strictly in Supabase Edge Function Secrets and paste its https://... URL here."
                 )
             }
-            if (trimmed.contains("YOUR_CLOUD_RUN_BACKEND", ignoreCase = true)) {
-                throw IllegalArgumentException("Replace the placeholder URL with your real Cloud Run HTTPS URL.")
+            if (trimmed.contains("YOUR_CLOUD_RUN_BACKEND", ignoreCase = true) ||
+                trimmed.contains("YOUR_SUPABASE_PROJECT", ignoreCase = true) ||
+                trimmed.contains("your-project-ref.supabase.co", ignoreCase = true)
+            ) {
+                throw IllegalArgumentException("Replace the placeholder URL with your real Supabase HTTPS URL.")
             }
             if (!trimmed.contains("://") && trimmed.contains('.') && !trimmed.contains(' ')) {
-                throw IllegalArgumentException("Include https:// at the start (example: https://your-service.a.run.app).")
+                throw IllegalArgumentException("Include https:// at the start (example: https://<project-ref>.supabase.co/functions/v1/api).")
             }
             val parsed = trimmed.toHttpUrlOrNull()
                 ?: throw IllegalArgumentException(
-                    "Invalid backend URL. Paste your deployed FastAPI URL starting with https:// (not an Exness API key)."
+                    "Invalid backend URL. Paste your deployed Supabase URL starting with https:// (not an Exness API key)."
                 )
             if (!parsed.isHttps) {
                 throw IllegalArgumentException("Backend URL must use HTTPS (https://...).")
@@ -438,10 +441,12 @@ class ExnessBackendClient(
                 throw IllegalArgumentException("Use a deployed HTTPS backend URL (localhost is blocked).")
             }
             if (isPrivateOrLoopbackIp(host)) {
-                throw IllegalArgumentException("Private or loopback IPs are blocked. Use your public HTTPS Cloud Run URL.")
+                throw IllegalArgumentException("Private or loopback IPs are blocked. Use your public Supabase HTTPS URL.")
             }
             val portPart = if (parsed.port != 443) ":${parsed.port}" else ""
-            return "https://${parsed.host}$portPart"
+            val cleanPath = parsed.encodedPath.removeSuffix("/health").trimEnd('/')
+            val preservedPath = if (cleanPath.startsWith("/functions/v1/", ignoreCase = true)) cleanPath else ""
+            return "https://${parsed.host}$portPart$preservedPath"
         }
 
         private fun isPrivateOrLoopbackIp(host: String): Boolean {

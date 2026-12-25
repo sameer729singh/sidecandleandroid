@@ -1,44 +1,45 @@
 /**
- * Side Candle Exness Netlify Function — Zero-dependency Node.js 22+ serverless gateway.
+ * Side Candle Exness Supabase Edge Function — Zero-dependency Web-Standard ESM gateway.
+ * Runs natively on Supabase Edge Functions (Deno 2) and is unit-testable on Node 22+.
  *
  * Implements:
- *   - GET  / and GET /health
- *   - POST /api/v1/auth/firebase   (verifies Firebase RS256 ID token -> HS256 JWT pair)
- *   - POST /api/v1/auth/refresh    (validates refresh JWT -> fresh HS256 JWT pair)
- *   - POST /api/v1/auth/logout
- *   - GET  /api/v1/auth/me
- *   - POST /api/v1/exness/connect
- *   - GET  /api/v1/exness/status
- *   - GET  /api/v1/exness/balance
- *   - GET  /api/v1/exness/quotes
- *   - GET  /api/v1/exness/deals
- *   - GET  /api/v1/exness/diagnostics
- *   - POST /api/v1/exness/orders/buy
- *   - POST /api/v1/exness/orders/sell
- *   - POST /api/v1/exness/positions/{position_id}/close
+ *   - GET   / and GET /health
+ *   - POST  /api/v1/auth/firebase   (verifies Firebase RS256 ID token via JWK -> HS256 JWT pair)
+ *   - POST  /api/v1/auth/refresh    (validates refresh JWT -> fresh HS256 JWT pair)
+ *   - POST  /api/v1/auth/logout
+ *   - GET   /api/v1/auth/me
+ *   - POST  /api/v1/exness/connect
+ *   - GET   /api/v1/exness/status
+ *   - GET   /api/v1/exness/balance
+ *   - GET   /api/v1/exness/quotes
+ *   - GET   /api/v1/exness/deals
+ *   - GET   /api/v1/exness/diagnostics
+ *   - POST  /api/v1/exness/orders/buy
+ *   - POST  /api/v1/exness/orders/sell
+ *   - POST  /api/v1/exness/positions/{position_id}/close
  *   - PATCH /api/v1/exness/positions/{position_id}
  *
- * Note: Netlify Functions are stateless HTTPS endpoints and do not support persistent
- * WebSockets. The Android app automatically falls back to fast REST /quotes polling.
+ * Note: Supabase Edge Functions are short-lived HTTPS endpoints and do not expose a
+ * persistent Exness broker WebSocket proxy here (/api/v1/exness/ws/quotes returns 501).
+ * The Android app automatically falls back to fast REST /quotes polling.
  */
-
-"use strict";
-
-const crypto = require("crypto");
 
 const SIGN_VERSION = 1;
 const EMPTY_BODY_SHA256_B64URL = "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU";
-const FIREBASE_CERTS_URL =
-  "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com";
-const ED25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
+const FIREBASE_JWKS_URL =
+  "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
+const ED25519_PKCS8_PREFIX = hexToBytes("302e020100300506032b657004220420");
 const HEX128_RE = /^[0-9a-fA-F]{128}$/;
 const NUMERIC_ID_RE = /^[0-9]{1,20}$/;
 const IDEMPOTENCY_RE = /^[A-Za-z0-9._~-]{5,128}$/;
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
-// ── Secret redaction & encoding helpers ───────────────────────────────────────
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
 
-function scrubSecrets(raw) {
+// ── Byte, encoding & secret redaction helpers ─────────────────────────────────
+
+export function scrubSecrets(raw) {
   if (!raw) return "";
   return String(raw)
     .replace(/exnsk-[A-Za-z0-9_-]{6,}/gi, "exnsk-[REDACTED]")
@@ -46,30 +47,81 @@ function scrubSecrets(raw) {
     .replace(/(EXN-(?:API-KEY|SIGN|DATA)|Authorization)\s*[:=]\s*(?:Bearer\s+)?[^\s,;]+/gi, "$1=[REDACTED]");
 }
 
+function bytesToHex(bytes) {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function hexToBytes(hex) {
+  const clean = String(hex || "").trim();
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function concatBytes(a, b) {
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a, 0);
+  out.set(b, a.length);
+  return out;
+}
+
+function bytesEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
 function b64urlEncode(input) {
-  const buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input), "utf8");
-  return buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  const bytes = input instanceof Uint8Array
+    ? input
+    : input instanceof ArrayBuffer
+      ? new Uint8Array(input)
+      : encoder.encode(String(input));
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
 function b64urlDecode(str) {
   const normalized = String(str).replace(/-/g, "+").replace(/_/g, "/");
   const pad = "=".repeat((4 - (normalized.length % 4)) % 4);
-  return Buffer.from(normalized + pad, "base64");
+  const binary = atob(normalized + pad);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
 }
 
-function sha256B64Url(bodyBuf) {
-  if (!bodyBuf || bodyBuf.length === 0) return EMPTY_BODY_SHA256_B64URL;
-  return b64urlEncode(crypto.createHash("sha256").update(bodyBuf).digest());
+async function sha256B64Url(bodyBytes) {
+  if (!bodyBytes || bodyBytes.length === 0) return EMPTY_BODY_SHA256_B64URL;
+  const digest = await crypto.subtle.digest("SHA-256", bodyBytes);
+  return b64urlEncode(new Uint8Array(digest));
+}
+
+function randomHex(byteCount) {
+  const buf = new Uint8Array(byteCount);
+  crypto.getRandomValues(buf);
+  return bytesToHex(buf);
 }
 
 function generateIdempotencyKey(prefix = "sc") {
   const cleanPrefix = String(prefix).replace(/[^A-Za-z0-9._~-]/g, "").slice(0, 16) || "sc";
-  return `${cleanPrefix}-${Date.now()}-${crypto.randomBytes(8).toString("hex")}`.slice(0, 128);
+  return `${cleanPrefix}-${Date.now()}-${randomHex(8)}`.slice(0, 128);
 }
+
+function httpError(statusCode, message) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+}
+
+// ── SSRF-safe HTTPS URL validation ────────────────────────────────────────────
 
 function isPrivateOrLoopbackHost(hostname) {
   const host = String(hostname || "").toLowerCase();
-  if (!host || host === "localhost" || host.endsWith(".local") || host.endsWith(".localhost") || host === "::1") {
+  if (!host || host === "localhost" || host.endsWith(".local") || host.endsWith(".localhost") || host === "::1" || host === "[::1]") {
     return true;
   }
   const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
@@ -85,12 +137,14 @@ function isPrivateOrLoopbackHost(hostname) {
   return false;
 }
 
-function validateRemoteHttpsUrl(rawUrl) {
+export function validateRemoteHttpsUrl(rawUrl) {
   const trimmed = String(rawUrl || "").trim().replace(/\/+$/, "");
   if (!trimmed) throw new Error("URL must not be empty.");
   const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
   const parsed = new URL(withScheme);
-  if (parsed.protocol !== "https:") throw new Error("Only HTTPS URLs are permitted for Exness upstream requests.");
+  if (parsed.protocol !== "https:") {
+    throw new Error("Only HTTPS URLs are permitted for Exness upstream requests.");
+  }
   if (isPrivateOrLoopbackHost(parsed.hostname)) {
     throw new Error("Private or loopback hosts are not permitted for Exness upstream requests.");
   }
@@ -98,39 +152,55 @@ function validateRemoteHttpsUrl(rawUrl) {
   return `https://${parsed.hostname.toLowerCase()}${portPart}`;
 }
 
-function validateSecretKeyHex128(secretHex) {
+// ── Exness v1.0.2 Ed25519 validation & signing (pure Web Crypto) ──────────────
+
+export async function validateSecretKeyHex128(secretHex) {
   const clean = String(secretHex || "").trim();
   if (!HEX128_RE.test(clean)) {
-    return { ok: false, message: `EXNESS_SECRET_HEX must be exactly 128 hexadecimal characters (got ${clean.length}).` };
+    return {
+      ok: false,
+      message: `EXNESS_SECRET_HEX must be exactly 128 hexadecimal characters (got ${clean.length}).`,
+    };
   }
   try {
-    const raw = Buffer.from(clean, "hex");
+    const raw = hexToBytes(clean);
     const seed = raw.subarray(0, 32);
     const expectedPub = raw.subarray(32);
-    const privKey = crypto.createPrivateKey({
-      key: Buffer.concat([ED25519_PKCS8_PREFIX, seed]),
-      format: "der",
-      type: "pkcs8",
-    });
-    const pubDer = crypto.createPublicKey(privKey).export({ type: "spki", format: "der" });
-    const derivedPub = pubDer.subarray(pubDer.length - 32);
-    if (!derivedPub.equals(expectedPub)) {
-      return { ok: false, message: "EXNESS_SECRET_HEX checksum mismatch: public key half does not match Ed25519 seed." };
+    const pkcs8 = concatBytes(ED25519_PKCS8_PREFIX, seed);
+    const privateKey = await crypto.subtle.importKey("pkcs8", pkcs8, { name: "Ed25519" }, true, ["sign"]);
+    const jwk = await crypto.subtle.exportKey("jwk", privateKey);
+    if (!jwk.x) {
+      return { ok: false, message: "EXNESS_SECRET_HEX could not derive an Ed25519 public key." };
     }
-    return { ok: true, privateKey: privKey };
+    const derivedPub = b64urlDecode(jwk.x);
+    if (!bytesEqual(derivedPub, expectedPub)) {
+      return {
+        ok: false,
+        message: "EXNESS_SECRET_HEX checksum mismatch: public key half does not match Ed25519 seed.",
+      };
+    }
+    return { ok: true, privateKey };
   } catch {
     return { ok: false, message: "EXNESS_SECRET_HEX could not be parsed as a valid Ed25519 key pair." };
   }
 }
 
-function signExnessRequest({ apiKey, secretHex, method, pathAndQuery, bodyBytes = Buffer.alloc(0), idempotencyKey = "", timestampMs = Date.now() }) {
+export async function signExnessRequest({
+  apiKey,
+  secretHex,
+  method,
+  pathAndQuery,
+  bodyBytes = new Uint8Array(0),
+  idempotencyKey = "",
+  timestampMs = Date.now(),
+}) {
   const cleanKey = String(apiKey || "").trim();
   const cleanHex = String(secretHex || "").trim().toLowerCase();
   const cleanMethod = String(method || "GET").trim().toUpperCase();
   const cleanPath = pathAndQuery.startsWith("/") ? pathAndQuery : `/${pathAndQuery}`;
 
   if (!cleanKey) throw new Error("EXNESS_API_KEY must not be empty.");
-  const validated = validateSecretKeyHex128(cleanHex);
+  const validated = await validateSecretKeyHex128(cleanHex);
   if (!validated.ok) throw new Error(validated.message);
 
   if (cleanMethod === "GET" || cleanMethod === "HEAD") {
@@ -146,10 +216,10 @@ function signExnessRequest({ apiKey, secretHex, method, pathAndQuery, bodyBytes 
     sign_version: SIGN_VERSION,
     method: cleanMethod,
     path: cleanPath,
-    body_hash: sha256B64Url(bodyBytes),
+    body_hash: await sha256B64Url(bodyBytes),
   });
-  const payloadBytes = Buffer.from(payloadJson, "utf8");
-  const sig = crypto.sign(null, payloadBytes, validated.privateKey);
+  const payloadBytes = encoder.encode(payloadJson);
+  const sigBuf = await crypto.subtle.sign({ name: "Ed25519" }, validated.privateKey, payloadBytes);
 
   return {
     headers: {
@@ -158,71 +228,90 @@ function signExnessRequest({ apiKey, secretHex, method, pathAndQuery, bodyBytes 
       "EXN-TIMESTAMP": String(Math.trunc(timestampMs)),
       "EXN-SIGN-VERSION": String(SIGN_VERSION),
       "EXN-DATA": b64urlEncode(payloadBytes),
-      "EXN-SIGN": b64urlEncode(sig),
+      "EXN-SIGN": b64urlEncode(new Uint8Array(sigBuf)),
     },
     payloadJson,
   };
 }
 
-// ── HS256 JWT helpers ─────────────────────────────────────────────────────────
+// ── HS256 JWT helpers (pure Web Crypto) ───────────────────────────────────────
 
-function signJwtHs256(claims, secret) {
+async function importHmacKey(secret, usage) {
+  return crypto.subtle.importKey(
+    "raw",
+    encoder.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    [usage],
+  );
+}
+
+async function signJwtHs256(claims, secret) {
   const header = b64urlEncode(JSON.stringify({ alg: "HS256", typ: "JWT" }));
   const payload = b64urlEncode(JSON.stringify(claims));
   const data = `${header}.${payload}`;
-  const sig = b64urlEncode(crypto.createHmac("sha256", secret).update(data).digest());
-  return `${data}.${sig}`;
+  const key = await importHmacKey(secret, "sign");
+  const sig = await crypto.subtle.sign("HMAC", key, encoder.encode(data));
+  return `${data}.${b64urlEncode(new Uint8Array(sig))}`;
 }
 
-function verifyJwtHs256(token, secret, expectedType) {
+async function verifyJwtHs256(token, secret, expectedType) {
   const parts = String(token || "").trim().split(".");
-  if (parts.length !== 3) throw Object.assign(new Error("Invalid JWT format."), { statusCode: 401 });
+  if (parts.length !== 3) throw httpError(401, "Invalid JWT format.");
   const [headerB64, payloadB64, sigB64] = parts;
-  const header = JSON.parse(b64urlDecode(headerB64).toString("utf8"));
-  if (header.alg !== "HS256") throw Object.assign(new Error("Unsupported JWT algorithm."), { statusCode: 401 });
-  const expectedSig = b64urlEncode(crypto.createHmac("sha256", secret).update(`${headerB64}.${payloadB64}`).digest());
-  const a = Buffer.from(sigB64);
-  const b = Buffer.from(expectedSig);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-    throw Object.assign(new Error("Invalid token signature. Please sign in again."), { statusCode: 401 });
+  let header;
+  let claims;
+  try {
+    header = JSON.parse(decoder.decode(b64urlDecode(headerB64)));
+    claims = JSON.parse(decoder.decode(b64urlDecode(payloadB64)));
+  } catch {
+    throw httpError(401, "Malformed JWT payload.");
   }
-  const claims = JSON.parse(b64urlDecode(payloadB64).toString("utf8"));
+  if (header.alg !== "HS256") throw httpError(401, "Unsupported JWT algorithm.");
+
+  const key = await importHmacKey(secret, "sign");
+  const expectedSigBuf = await crypto.subtle.sign("HMAC", key, encoder.encode(`${headerB64}.${payloadB64}`));
+  const actualSig = encoder.encode(sigB64);
+  const expectedSig = encoder.encode(b64urlEncode(new Uint8Array(expectedSigBuf)));
+  if (!bytesEqual(actualSig, expectedSig)) {
+    throw httpError(401, "Invalid token signature. Please sign in again.");
+  }
   const nowSec = Math.floor(Date.now() / 1000);
-  if (claims.type !== expectedType) throw Object.assign(new Error(`Expected a ${expectedType} token.`), { statusCode: 401 });
+  if (claims.type !== expectedType) throw httpError(401, `Expected a ${expectedType} token.`);
   if (!claims.exp || nowSec >= Number(claims.exp)) {
-    throw Object.assign(new Error("Token expired. Please sign in again."), { statusCode: 401 });
+    throw httpError(401, "Token expired. Please sign in again.");
   }
-  if (!claims.sub || !claims.email) throw Object.assign(new Error("Malformed token claims."), { statusCode: 401 });
+  if (!claims.sub || !claims.email) throw httpError(401, "Malformed token claims.");
   return claims;
 }
 
-function issueTokenPair(user, cfg) {
+async function issueTokenPair(user, cfg) {
   const nowSec = Math.floor(Date.now() / 1000);
   const accessTtl = Math.max(300, cfg.accessTokenExpireMinutes * 60);
   const refreshTtl = Math.max(86400, cfg.refreshTokenExpireDays * 86400);
-  const accessToken = signJwtHs256(
+  const accessToken = await signJwtHs256(
     {
       sub: user.id,
       email: user.email,
       name: user.full_name,
       type: "access",
-      jti: crypto.randomBytes(16).toString("hex"),
+      jti: randomHex(16),
       iat: nowSec,
       exp: nowSec + accessTtl,
     },
-    cfg.jwtSecretKey
+    cfg.jwtSecretKey,
   );
-  const refreshToken = signJwtHs256(
+  const refreshToken = await signJwtHs256(
     {
       sub: user.id,
       email: user.email,
       name: user.full_name,
       type: "refresh",
-      jti: crypto.randomBytes(16).toString("hex"),
+      jti: randomHex(16),
       iat: nowSec,
       exp: nowSec + refreshTtl,
     },
-    cfg.jwtSecretKey
+    cfg.jwtSecretKey,
   );
   return {
     access_token: accessToken,
@@ -234,79 +323,93 @@ function issueTokenPair(user, cfg) {
   };
 }
 
-// ── Firebase ID Token RS256 verification ──────────────────────────────────────
+// ── Firebase ID Token RS256 verification via Google JWKs (pure Web Crypto) ────
 
-function createFirebaseVerifier(fetchImpl = fetch) {
-  let cachedCerts = {};
+export function createFirebaseVerifier(fetchImpl = fetch) {
+  let cachedKeys = {};
   let expiresAtMs = 0;
   let lastFetchMs = 0;
 
-  async function getCert(kid) {
+  async function getJwk(kid) {
     const now = Date.now();
-    if (cachedCerts[kid] && now < expiresAtMs) return cachedCerts[kid];
-    const shouldRefresh = !Object.keys(cachedCerts).length || now >= expiresAtMs || now - lastFetchMs >= 60_000;
-    if (!shouldRefresh) return cachedCerts[kid] || null;
+    if (cachedKeys[kid] && now < expiresAtMs) return cachedKeys[kid];
+    const shouldRefresh =
+      !Object.keys(cachedKeys).length || now >= expiresAtMs || now - lastFetchMs >= 60_000;
+    if (!shouldRefresh) return cachedKeys[kid] || null;
 
-    const res = await fetchImpl(FIREBASE_CERTS_URL, { headers: { Accept: "application/json" } });
-    if (!res.ok) throw Object.assign(new Error("Unable to verify Google Sign-In right now."), { statusCode: 503 });
+    const res = await fetchImpl(FIREBASE_JWKS_URL, { headers: { Accept: "application/json" } });
+    if (!res.ok) throw httpError(503, "Unable to verify Google Sign-In right now.");
     const data = await res.json();
-    if (!data || typeof data !== "object") {
-      throw Object.assign(new Error("Google public certificate response was invalid."), { statusCode: 503 });
+    if (!data || !Array.isArray(data.keys)) {
+      throw httpError(503, "Google public JWK response was invalid.");
     }
     const maxAgeMatch = String(res.headers.get("cache-control") || "").match(/max-age=(\d+)/);
     const ttlSec = maxAgeMatch ? Math.max(300, Math.min(86400, Number(maxAgeMatch[1]))) : 3600;
-    cachedCerts = data;
+    const next = {};
+    for (const jwk of data.keys) {
+      if (jwk && jwk.kid) next[String(jwk.kid)] = jwk;
+    }
+    cachedKeys = next;
     lastFetchMs = now;
     expiresAtMs = now + ttlSec * 1000;
-    return cachedCerts[kid] || null;
+    return cachedKeys[kid] || null;
   }
 
   return async function verifyFirebaseIdToken(rawToken, projectId) {
     const expectedProject = String(projectId || "").trim();
     if (!expectedProject) {
-      throw Object.assign(new Error("Server FIREBASE_PROJECT_ID is not configured in Netlify environment variables."), { statusCode: 503 });
+      throw httpError(503, "Server FIREBASE_PROJECT_ID is not configured in Supabase secrets.");
     }
     const parts = String(rawToken || "").trim().split(".");
-    if (parts.length !== 3) throw Object.assign(new Error("Malformed Firebase ID token."), { statusCode: 401 });
+    if (parts.length !== 3) throw httpError(401, "Malformed Firebase ID token.");
     const [headerB64, payloadB64, sigB64] = parts;
     let header;
     let claims;
     try {
-      header = JSON.parse(b64urlDecode(headerB64).toString("utf8"));
-      claims = JSON.parse(b64urlDecode(payloadB64).toString("utf8"));
+      header = JSON.parse(decoder.decode(b64urlDecode(headerB64)));
+      claims = JSON.parse(decoder.decode(b64urlDecode(payloadB64)));
     } catch {
-      throw Object.assign(new Error("Malformed Firebase ID token JSON."), { statusCode: 401 });
+      throw httpError(401, "Malformed Firebase ID token JSON.");
     }
     if (header.alg !== "RS256" || !header.kid) {
-      throw Object.assign(new Error("Invalid Firebase ID token algorithm or key ID."), { statusCode: 401 });
+      throw httpError(401, "Invalid Firebase ID token algorithm or key ID.");
     }
-    const certPem = await getCert(String(header.kid));
-    if (!certPem) throw Object.assign(new Error("Firebase ID token key ID is not recognized."), { statusCode: 401 });
+    const jwk = await getJwk(String(header.kid));
+    if (!jwk) throw httpError(401, "Firebase ID token key ID is not recognized.");
 
-    const verifier = crypto.createVerify("RSA-SHA256");
-    verifier.update(`${headerB64}.${payloadB64}`);
-    verifier.end();
-    const validSig = verifier.verify(certPem, b64urlDecode(sigB64));
-    if (!validSig) throw Object.assign(new Error("Firebase ID token signature verification failed."), { statusCode: 401 });
+    const rsaKey = await crypto.subtle.importKey(
+      "jwk",
+      jwk,
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+      false,
+      ["verify"],
+    );
+    const validSig = await crypto.subtle.verify(
+      "RSASSA-PKCS1-v1_5",
+      rsaKey,
+      b64urlDecode(sigB64),
+      encoder.encode(`${headerB64}.${payloadB64}`),
+    );
+    if (!validSig) throw httpError(401, "Firebase ID token signature verification failed.");
 
     const nowSec = Math.floor(Date.now() / 1000);
     if (claims.aud !== expectedProject || claims.iss !== `https://securetoken.google.com/${expectedProject}`) {
-      throw Object.assign(new Error("Firebase ID token audience or issuer mismatch."), { statusCode: 401 });
+      throw httpError(401, "Firebase ID token audience or issuer mismatch.");
     }
     if (!claims.exp || nowSec >= Number(claims.exp) + 30) {
-      throw Object.assign(new Error("Firebase ID token expired. Please sign in with Google again."), { statusCode: 401 });
+      throw httpError(401, "Firebase ID token expired. Please sign in with Google again.");
     }
     if (!claims.iat || Number(claims.iat) > nowSec + 60) {
-      throw Object.assign(new Error("Firebase ID token issued-at claim is invalid."), { statusCode: 401 });
+      throw httpError(401, "Firebase ID token issued-at claim is invalid.");
     }
     if (claims.auth_time !== undefined && Number(claims.auth_time) > nowSec + 60) {
-      throw Object.assign(new Error("Firebase ID token auth_time is in the future."), { statusCode: 401 });
+      throw httpError(401, "Firebase ID token auth_time is in the future.");
     }
     const uid = String(claims.sub || "").trim();
-    if (!uid || uid.length > 128) throw Object.assign(new Error("Invalid Firebase ID token subject."), { statusCode: 401 });
+    if (!uid || uid.length > 128) throw httpError(401, "Invalid Firebase ID token subject.");
     const email = String(claims.email || "").trim().toLowerCase();
     if (!email || !EMAIL_RE.test(email) || claims.email_verified !== true) {
-      throw Object.assign(new Error("A verified Google email address is required to sign in."), { statusCode: 403 });
+      throw httpError(403, "A verified Google email address is required to sign in.");
     }
     return {
       id: uid,
@@ -316,42 +419,102 @@ function createFirebaseVerifier(fetchImpl = fetch) {
   };
 }
 
-// ── Response & config helpers ─────────────────────────────────────────────────
+// ── Optional Supabase Postgres REST sync (service role only) ──────────────────
 
-function loadConfig(env) {
-  const allowRaw = String(env.ALLOWED_USER_EMAILS || "");
+async function persistUserBestEffort(fetchImpl, cfg, user) {
+  if (!cfg.supabaseUrl || !cfg.supabaseServiceRoleKey) return;
+  try {
+    const safeUrl = validateRemoteHttpsUrl(cfg.supabaseUrl);
+    await fetchImpl(`${safeUrl}/rest/v1/sidecandle_users?on_conflict=id`, {
+      method: "POST",
+      headers: {
+        apikey: cfg.supabaseServiceRoleKey,
+        Authorization: `Bearer ${cfg.supabaseServiceRoleKey}`,
+        "Content-Type": "application/json",
+        Prefer: "resolution=merge-duplicates,return=minimal",
+      },
+      body: JSON.stringify({
+        id: user.id,
+        email: user.email,
+        full_name: user.full_name || "",
+        provider: "firebase_google",
+        is_active: true,
+        last_login_at: new Date().toISOString(),
+      }),
+    });
+  } catch {
+    // Non-fatal: keep sign-in working even if optional table migration has not run yet.
+  }
+}
+
+async function logAuditBestEffort(fetchImpl, cfg, userId, action, instrument = null, operationId = null, status = "ok") {
+  if (!cfg.supabaseUrl || !cfg.supabaseServiceRoleKey) return;
+  try {
+    const safeUrl = validateRemoteHttpsUrl(cfg.supabaseUrl);
+    await fetchImpl(`${safeUrl}/rest/v1/sidecandle_audit_logs`, {
+      method: "POST",
+      headers: {
+        apikey: cfg.supabaseServiceRoleKey,
+        Authorization: `Bearer ${cfg.supabaseServiceRoleKey}`,
+        "Content-Type": "application/json",
+        Prefer: "return=minimal",
+      },
+      body: JSON.stringify({
+        user_id: userId,
+        action,
+        instrument,
+        operation_id: operationId || null,
+        status,
+      }),
+    });
+  } catch {
+    // Non-fatal audit write.
+  }
+}
+
+// ── Config, response & mapping helpers ────────────────────────────────────────
+
+function loadConfig(getEnv) {
+  const allowRaw = String(getEnv("ALLOWED_USER_EMAILS") || "");
   const allowedEmails = new Set(
-    allowRaw.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)
+    allowRaw.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean),
   );
   return {
-    exnessApiKey: String(env.EXNESS_API_KEY || "").trim(),
-    exnessSecretHex: String(env.EXNESS_SECRET_HEX || "").trim().toLowerCase(),
-    exnessAccountId: String(env.EXNESS_ACCOUNT_ID || "").trim(),
-    primaryGateway: String(env.EXNESS_PRIMARY_GATEWAY || "api.exness.com").trim(),
-    fallbackGateway: String(env.EXNESS_FALLBACK_GATEWAY || "api.exness-api.com").trim(),
-    jwtSecretKey: String(env.JWT_SECRET_KEY || "").trim(),
-    firebaseProjectId: String(env.FIREBASE_PROJECT_ID || "").trim(),
+    exnessApiKey: String(getEnv("EXNESS_API_KEY") || "").trim(),
+    exnessSecretHex: String(getEnv("EXNESS_SECRET_HEX") || "").trim().toLowerCase(),
+    exnessAccountId: String(getEnv("EXNESS_ACCOUNT_ID") || "").trim(),
+    primaryGateway: String(getEnv("EXNESS_PRIMARY_GATEWAY") || "api.exness.com").trim(),
+    fallbackGateway: String(getEnv("EXNESS_FALLBACK_GATEWAY") || "api.exness-api.com").trim(),
+    jwtSecretKey: String(getEnv("JWT_SECRET_KEY") || "").trim(),
+    firebaseProjectId: String(getEnv("FIREBASE_PROJECT_ID") || "").trim(),
+    supabaseUrl: String(getEnv("SUPABASE_URL") || "").trim(),
+    supabaseServiceRoleKey: String(getEnv("SUPABASE_SERVICE_ROLE_KEY") || "").trim(),
     allowedEmails,
-    accessTokenExpireMinutes: Number(env.ACCESS_TOKEN_EXPIRE_MINUTES || 15) || 15,
-    refreshTokenExpireDays: Number(env.REFRESH_TOKEN_EXPIRE_DAYS || 30) || 30,
+    accessTokenExpireMinutes: Number(getEnv("ACCESS_TOKEN_EXPIRE_MINUTES") || 15) || 15,
+    refreshTokenExpireDays: Number(getEnv("REFRESH_TOKEN_EXPIRE_DAYS") || 30) || 30,
   };
 }
 
-function jsonResponse(statusCode, bodyObj) {
-  return {
-    statusCode,
+function jsonResponse(status, bodyObj) {
+  return new Response(JSON.stringify(bodyObj), {
+    status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Headers": "authorization, content-type, accept",
+      "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
     },
-    body: JSON.stringify(bodyObj),
-  };
+  });
 }
 
 function normalizePath(rawPath) {
   let p = String(rawPath || "/");
-  p = p.replace(/^\/\.netlify\/functions\/api(?=\/|$)/, "") || "/";
+  // Strip Supabase Edge Function mount prefix: /functions/v1/<fn> or /<fn>
+  p = p.replace(/^\/functions\/v1\/[^/]+(?=\/|$)/, "") || "/";
+  p = p.replace(/^\/api(?=\/(?:health$|api\/|$))/, "") || "/";
   if (!p.startsWith("/")) p = `/${p}`;
   if (p.length > 1) p = p.replace(/\/+$/, "");
   return p;
@@ -369,7 +532,7 @@ function maskApiKey(key) {
 
 function checkAllowlist(email, cfg) {
   if (cfg.allowedEmails.size > 0 && !cfg.allowedEmails.has(String(email || "").toLowerCase())) {
-    throw Object.assign(new Error("This email is not authorized to access this backend."), { statusCode: 403 });
+    throw httpError(403, "This email is not authorized to access this backend.");
   }
 }
 
@@ -379,9 +542,13 @@ function decimalStr(val) {
   return s || "0";
 }
 
-// ── Main handler factory (supports env & fetch injection for unit tests) ──────
+// ── Main Web-Standard Request Handler factory ─────────────────────────────────
 
-function createHandler({ env = process.env, fetchImpl = fetch, firebaseVerifier } = {}) {
+export function createHandler({
+  getEnv = () => "",
+  fetchImpl = fetch,
+  firebaseVerifier,
+} = {}) {
   const verifyFirebase = firebaseVerifier || createFirebaseVerifier(fetchImpl);
   let cachedApUrl = "";
   let cachedGatewayHost = "";
@@ -389,8 +556,8 @@ function createHandler({ env = process.env, fetchImpl = fetch, firebaseVerifier 
 
   async function exnessSignedRequest(cfg, baseUrl, method, pathAndQuery, bodyObj = null, idempotencyKey = "") {
     const safeBase = validateRemoteHttpsUrl(baseUrl);
-    const bodyBytes = bodyObj !== null ? Buffer.from(JSON.stringify(bodyObj), "utf8") : Buffer.alloc(0);
-    const signed = signExnessRequest({
+    const bodyBytes = bodyObj !== null ? encoder.encode(JSON.stringify(bodyObj)) : new Uint8Array(0);
+    const signed = await signExnessRequest({
       apiKey: cfg.exnessApiKey,
       secretHex: cfg.exnessSecretHex,
       method,
@@ -416,11 +583,10 @@ function createHandler({ env = process.env, fetchImpl = fetch, firebaseVerifier 
     }
     if (!res.ok) {
       const detail = scrubSecrets(
-        (parsed && (parsed.detail || parsed.message || parsed.error)) || raw.slice(0, 240) || `HTTP ${res.status}`
+        (parsed && (parsed.detail || parsed.message || parsed.error)) || raw.slice(0, 240) || `HTTP ${res.status}`,
       );
-      throw Object.assign(new Error(`Exness upstream returned HTTP ${res.status}: ${detail}`), {
-        statusCode: [400, 401, 403, 404, 429, 502, 503].includes(res.status) ? res.status : 502,
-      });
+      const status = [400, 401, 403, 404, 429, 502, 503].includes(res.status) ? res.status : 502;
+      throw httpError(status, `Exness upstream returned HTTP ${res.status}: ${detail}`);
     }
     return parsed ?? {};
   }
@@ -428,13 +594,13 @@ function createHandler({ env = process.env, fetchImpl = fetch, firebaseVerifier 
   async function discoverAccessPoint(cfg, force = false) {
     const configured = Boolean(cfg.exnessApiKey && cfg.exnessSecretHex && cfg.exnessAccountId);
     if (!configured) {
-      throw Object.assign(new Error("Server missing EXNESS_API_KEY, EXNESS_SECRET_HEX, or EXNESS_ACCOUNT_ID."), { statusCode: 503 });
+      throw httpError(503, "Server missing EXNESS_API_KEY, EXNESS_SECRET_HEX, or EXNESS_ACCOUNT_ID.");
     }
     if (!NUMERIC_ID_RE.test(cfg.exnessAccountId)) {
-      throw Object.assign(new Error("EXNESS_ACCOUNT_ID must be 1-20 decimal digits."), { statusCode: 503 });
+      throw httpError(503, "EXNESS_ACCOUNT_ID must be 1-20 decimal digits.");
     }
-    const keyCheck = validateSecretKeyHex128(cfg.exnessSecretHex);
-    if (!keyCheck.ok) throw Object.assign(new Error(keyCheck.message), { statusCode: 503 });
+    const keyCheck = await validateSecretKeyHex128(cfg.exnessSecretHex);
+    if (!keyCheck.ok) throw httpError(503, keyCheck.message);
 
     if (!force && cachedApUrl && Date.now() - cachedApAtMs < 43_200_000) {
       return { apUrl: cachedApUrl, gatewayHost: cachedGatewayHost };
@@ -448,7 +614,7 @@ function createHandler({ env = process.env, fetchImpl = fetch, firebaseVerifier 
           cfg,
           gwUrl,
           "GET",
-          `/v1/trading/access-point?account_id=${encodeURIComponent(cfg.exnessAccountId)}`
+          `/v1/trading/access-point?account_id=${encodeURIComponent(cfg.exnessAccountId)}`,
         );
         const rawAp = data.access_point || data.url || data.endpoint || (data.data && data.data.access_point) || "";
         if (!rawAp) throw new Error("Access point response did not contain a URL.");
@@ -460,7 +626,7 @@ function createHandler({ env = process.env, fetchImpl = fetch, firebaseVerifier 
         lastErr = err;
       }
     }
-    throw lastErr || Object.assign(new Error("Could not discover Exness access point."), { statusCode: 502 });
+    throw lastErr || httpError(502, "Could not discover Exness access point.");
   }
 
   function mapBalance(acct, snap, cfg) {
@@ -505,34 +671,38 @@ function createHandler({ env = process.env, fetchImpl = fetch, firebaseVerifier 
     };
   }
 
-  function requireBearerUser(event, cfg) {
+  async function requireBearerUser(req, cfg) {
     if (!cfg.jwtSecretKey || cfg.jwtSecretKey.length < 32) {
-      throw Object.assign(new Error("Server JWT_SECRET_KEY (32+ chars) is not configured in Netlify environment variables."), { statusCode: 503 });
+      throw httpError(503, "Server JWT_SECRET_KEY (32+ chars) is not configured in Supabase secrets.");
     }
-    const headers = event.headers || {};
-    const authHeader = headers.authorization || headers.Authorization || "";
-    const match = String(authHeader).match(/^Bearer\s+(.+)$/i);
+    const authHeader = req.headers.get("authorization") || "";
+    const match = authHeader.match(/^Bearer\s+(.+)$/i);
     if (!match) {
-      throw Object.assign(new Error("Missing Authorization: Bearer <JWT Access Token> header."), { statusCode: 401 });
+      throw httpError(401, "Missing Authorization: Bearer <JWT Access Token> header.");
     }
-    const claims = verifyJwtHs256(match[1], cfg.jwtSecretKey, "access");
+    const claims = await verifyJwtHs256(match[1], cfg.jwtSecretKey, "access");
     checkAllowlist(claims.email, cfg);
     return { id: claims.sub, email: claims.email, full_name: claims.name || "" };
   }
 
-  return async function handler(event) {
-    const cfg = loadConfig(env);
-    const method = String(event.httpMethod || "GET").toUpperCase();
-    const path = normalizePath(event.path);
-    const query = event.queryStringParameters || {};
+  return async function handle(req) {
+    const cfg = loadConfig(getEnv);
+    const method = req.method.toUpperCase();
+    if (method === "OPTIONS") return jsonResponse(204, {});
+
+    const url = new URL(req.url);
+    const path = normalizePath(url.pathname);
 
     try {
       let body = {};
-      if (event.body) {
-        try {
-          body = JSON.parse(event.isBase64Encoded ? Buffer.from(event.body, "base64").toString("utf8") : event.body);
-        } catch {
-          return jsonResponse(400, { detail: "Invalid JSON request body." });
+      if (method === "POST" || method === "PATCH" || method === "PUT") {
+        const rawBody = await req.text();
+        if (rawBody.trim()) {
+          try {
+            body = JSON.parse(rawBody);
+          } catch {
+            return jsonResponse(400, { detail: "Invalid JSON request body." });
+          }
         }
       }
 
@@ -540,63 +710,65 @@ function createHandler({ env = process.env, fetchImpl = fetch, firebaseVerifier 
       if (method === "GET" && path === "/") {
         return jsonResponse(200, {
           status: "ok",
-          service: "Side Candle Netlify API",
-          version: "2.0.0",
+          service: "Side Candle Supabase Edge API",
+          version: "3.0.0",
           health_url: "/health",
         });
       }
 
       if (method === "GET" && path === "/health") {
         const exnessConfigured = Boolean(cfg.exnessApiKey && cfg.exnessSecretHex && cfg.exnessAccountId);
+        const hasPostgres = Boolean(cfg.supabaseUrl && cfg.supabaseServiceRoleKey);
         return jsonResponse(200, {
           status: "ok",
-          service: "Side Candle Netlify API",
-          database: "stateless",
+          service: "Side Candle Supabase Edge API",
+          database: hasPostgres ? "connected" : "stateless",
           database_ok: true,
           auth_mode: cfg.firebaseProjectId ? "firebase_jwt" : "jwt",
           exness_configured: exnessConfigured,
           account_id_masked: maskAccountId(cfg.exnessAccountId),
-          version: "2.0.0",
+          version: "3.0.0",
         });
       }
 
       // ── Auth routes ────────────────────────────────────────────────────────
       if (method === "POST" && path === "/api/v1/auth/firebase") {
         if (!cfg.jwtSecretKey || cfg.jwtSecretKey.length < 32) {
-          return jsonResponse(503, { detail: "Server JWT_SECRET_KEY (32+ chars) is not configured in Netlify environment variables." });
+          return jsonResponse(503, { detail: "Server JWT_SECRET_KEY (32+ chars) is not configured in Supabase secrets." });
         }
         const identity = await verifyFirebase(body.id_token, cfg.firebaseProjectId);
         checkAllowlist(identity.email, cfg);
-        return jsonResponse(200, issueTokenPair(identity, cfg));
+        await persistUserBestEffort(fetchImpl, cfg, identity);
+        return jsonResponse(200, await issueTokenPair(identity, cfg));
       }
 
       if (method === "POST" && path === "/api/v1/auth/refresh") {
         if (!cfg.jwtSecretKey || cfg.jwtSecretKey.length < 32) {
-          return jsonResponse(503, { detail: "Server JWT_SECRET_KEY (32+ chars) is not configured in Netlify environment variables." });
+          return jsonResponse(503, { detail: "Server JWT_SECRET_KEY (32+ chars) is not configured in Supabase secrets." });
         }
-        const claims = verifyJwtHs256(body.refresh_token, cfg.jwtSecretKey, "refresh");
+        const claims = await verifyJwtHs256(body.refresh_token, cfg.jwtSecretKey, "refresh");
         checkAllowlist(claims.email, cfg);
-        return jsonResponse(200, issueTokenPair({ id: claims.sub, email: claims.email, full_name: claims.name || "" }, cfg));
+        return jsonResponse(200, await issueTokenPair({ id: claims.sub, email: claims.email, full_name: claims.name || "" }, cfg));
       }
 
       if (method === "POST" && path === "/api/v1/auth/logout") {
-        requireBearerUser(event, cfg);
+        await requireBearerUser(req, cfg);
         return jsonResponse(200, { ok: true, message: "Signed out." });
       }
 
       if (method === "GET" && path === "/api/v1/auth/me") {
-        return jsonResponse(200, requireBearerUser(event, cfg));
+        return jsonResponse(200, await requireBearerUser(req, cfg));
       }
 
       if (path === "/api/v1/exness/ws/quotes") {
         return jsonResponse(501, {
-          detail: "WebSocket streaming is not supported on Netlify Functions. Use GET /api/v1/exness/quotes polling.",
+          detail: "Persistent Exness WebSocket streaming is not configured on this Supabase Edge Function. Use GET /api/v1/exness/quotes polling.",
         });
       }
 
       // ── Protected Exness API routes ────────────────────────────────────────
       if (path.startsWith("/api/v1/exness/")) {
-        requireBearerUser(event, cfg);
+        const user = await requireBearerUser(req, cfg);
         const startMs = Date.now();
 
         if (method === "POST" && path === "/api/v1/exness/connect") {
@@ -611,7 +783,7 @@ function createHandler({ env = process.env, fetchImpl = fetch, firebaseVerifier 
             gateway_host: gatewayHost,
             access_point_url: apUrl,
             latency_ms: Date.now() - startMs,
-            message: "Connected via Netlify serverless gateway.",
+            message: "Connected via Supabase Edge Function.",
             account: acct,
           });
         }
@@ -625,7 +797,7 @@ function createHandler({ env = process.env, fetchImpl = fetch, firebaseVerifier 
             account_id: cfg.exnessAccountId,
             masked_api_key: maskApiKey(cfg.exnessApiKey),
             gateway_host: cachedGatewayHost,
-            message: configured ? "Netlify gateway configured." : "Missing Exness environment variables on Netlify.",
+            message: configured ? "Supabase Edge Function configured." : "Missing Exness secrets in Supabase.",
           });
         }
 
@@ -639,7 +811,7 @@ function createHandler({ env = process.env, fetchImpl = fetch, firebaseVerifier 
         }
 
         if (method === "GET" && path === "/api/v1/exness/quotes") {
-          const rawInst = String(query.instruments || "").trim();
+          const rawInst = String(url.searchParams.get("instruments") || "").trim();
           if (!rawInst) return jsonResponse(400, { detail: "instruments query parameter is required." });
           const syms = [...new Set(rawInst.split(",").map((s) => s.trim()).filter(Boolean))].slice(0, 25);
           const { apUrl } = await discoverAccessPoint(cfg, false);
@@ -666,7 +838,7 @@ function createHandler({ env = process.env, fetchImpl = fetch, firebaseVerifier 
         }
 
         if (method === "GET" && path === "/api/v1/exness/deals") {
-          const limit = Math.max(1, Math.min(200, Number(query.limit || 50) || 50));
+          const limit = Math.max(1, Math.min(200, Number(url.searchParams.get("limit") || 50) || 50));
           const { apUrl } = await discoverAccessPoint(cfg, false);
           const data = await exnessSignedRequest(cfg, apUrl, "GET", `/v1/history/accounts/${cfg.exnessAccountId}/deals?limit=${limit}`);
           const rawItems = Array.isArray(data) ? data : (data.items || data.deals || []);
@@ -674,14 +846,15 @@ function createHandler({ env = process.env, fetchImpl = fetch, firebaseVerifier 
         }
 
         if (method === "GET" && path === "/api/v1/exness/diagnostics") {
-          const keyCheck = validateSecretKeyHex128(cfg.exnessSecretHex);
+          const keyCheck = await validateSecretKeyHex128(cfg.exnessSecretHex);
           const exnessConfigured = Boolean(cfg.exnessApiKey && cfg.exnessSecretHex && cfg.exnessAccountId);
           return jsonResponse(200, {
             ok: exnessConfigured && keyCheck.ok && Boolean(cfg.firebaseProjectId) && cfg.jwtSecretKey.length >= 32,
             configured: exnessConfigured,
             key_valid: keyCheck.ok,
             firebase_configured: Boolean(cfg.firebaseProjectId),
-            platform: "netlify",
+            postgres_configured: Boolean(cfg.supabaseUrl && cfg.supabaseServiceRoleKey),
+            platform: "supabase",
             message: exnessConfigured && keyCheck.ok ? "Ready." : keyCheck.message,
           });
         }
@@ -705,11 +878,12 @@ function createHandler({ env = process.env, fetchImpl = fetch, firebaseVerifier 
           }
           if (body.comment) payload.comment = String(body.comment).slice(0, 31);
           const ack = await exnessSignedRequest(cfg, apUrl, "POST", `/v1/trading/accounts/${cfg.exnessAccountId}/positions`, payload, key);
+          await logAuditBestEffort(fetchImpl, cfg, user.id, `order_${side}`, payload.instrument, ack.operation_id || "");
           return jsonResponse(200, {
             status: ack.operation_id ? "pending" : "confirmed",
             operation_id: String(ack.operation_id || ""),
             idempotency_key: key,
-            message: "Order submitted via Netlify gateway.",
+            message: "Order submitted via Supabase Edge Function.",
           });
         }
 
@@ -722,11 +896,12 @@ function createHandler({ env = process.env, fetchImpl = fetch, firebaseVerifier 
             : generateIdempotencyKey("cls");
           const q = body.volume !== undefined && body.volume !== null ? `?volume=${encodeURIComponent(decimalStr(body.volume))}` : "";
           const ack = await exnessSignedRequest(cfg, apUrl, "DELETE", `/v1/trading/accounts/${cfg.exnessAccountId}/positions/${pid}${q}`, null, key);
+          await logAuditBestEffort(fetchImpl, cfg, user.id, "position_close", pid, ack.operation_id || "");
           return jsonResponse(200, {
             status: ack.operation_id ? "pending" : "confirmed",
             operation_id: String(ack.operation_id || ""),
             idempotency_key: key,
-            message: "Close order submitted via Netlify gateway.",
+            message: "Close order submitted via Supabase Edge Function.",
           });
         }
 
@@ -745,11 +920,12 @@ function createHandler({ env = process.env, fetchImpl = fetch, firebaseVerifier 
             payload.take_profit_price = Number(body.take_profit_price) > 0 ? decimalStr(body.take_profit_price) : "0";
           }
           const ack = await exnessSignedRequest(cfg, apUrl, "PATCH", `/v1/trading/accounts/${cfg.exnessAccountId}/positions/${pid}`, payload, key);
+          await logAuditBestEffort(fetchImpl, cfg, user.id, "position_modify", pid, ack.operation_id || "");
           return jsonResponse(200, {
             status: ack.operation_id ? "pending" : "confirmed",
             operation_id: String(ack.operation_id || ""),
             idempotency_key: key,
-            message: "Position SL/TP updated via Netlify gateway.",
+            message: "Position SL/TP updated via Supabase Edge Function.",
           });
         }
       }
@@ -761,13 +937,3 @@ function createHandler({ env = process.env, fetchImpl = fetch, firebaseVerifier 
     }
   };
 }
-
-module.exports = {
-  handler: createHandler(),
-  createHandler,
-  signExnessRequest,
-  validateSecretKeyHex128,
-  validateRemoteHttpsUrl,
-  scrubSecrets,
-  createFirebaseVerifier,
-};

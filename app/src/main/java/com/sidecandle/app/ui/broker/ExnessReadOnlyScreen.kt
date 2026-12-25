@@ -66,7 +66,7 @@ import com.sidecandle.app.exnessreadonly.ExnessReadOnlyViewModel
 import com.sidecandle.app.ui.components.FintechCard
 
 /**
- * Strictly read-only Exness Demo data flow wired to the user's Netlify Function.
+ * Strictly read-only Exness Demo data flow wired to the user's Supabase Edge Function.
  * Shows raw JSON first for /account, /instruments, and /candles so zero response fields are guessed.
  * Contains zero buy, sell, transfer, deposit, or Exness API key inputs.
  */
@@ -100,7 +100,7 @@ fun ExnessReadOnlyScreen(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Exness Demo · Netlify (Read-Only)",
+                        text = "Exness Demo · Supabase (Read-Only)",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = palette.textPrimary,
                         maxLines = 1,
@@ -200,7 +200,7 @@ private fun ReadOnlySettingsTab(
     FintechCard(modifier = Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
-                text = "Netlify Backend Credentials (Encrypted)",
+                text = "Supabase Backend Credentials (Encrypted)",
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                 color = palette.textPrimary
             )
@@ -213,12 +213,12 @@ private fun ReadOnlySettingsTab(
             OutlinedTextField(
                 value = urlInput,
                 onValueChange = { urlInput = it },
-                label = { Text("Netlify Backend HTTPS URL") },
-                placeholder = { Text("https://your-site.netlify.app") },
+                label = { Text("Supabase Edge Function URL") },
+                placeholder = { Text("https://your-project-ref.supabase.co/functions/v1/api") },
                 isError = urlError != null,
                 supportingText = {
                     Text(
-                        text = urlError ?: "Your deployed Netlify site URL.",
+                        text = urlError ?: "Your deployed Supabase Edge Function URL.",
                         color = if (urlError != null) palette.coral else palette.textMuted
                     )
                 },
@@ -241,7 +241,7 @@ private fun ReadOnlySettingsTab(
                 placeholder = {
                     Text(
                         if (state.hasSavedToken) "Saved: ${state.savedTokenHint} (leave blank to keep)"
-                        else "Same APP_TOKEN set in Netlify"
+                        else "Same APP_TOKEN set in Supabase Secrets"
                     )
                 },
                 isError = tokenError != null,
@@ -318,22 +318,22 @@ private fun ReadOnlySettingsTab(
     FintechCard(modifier = Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = "Netlify Serverless Setup (netlify.toml)",
+                text = "Supabase Edge Function Setup (supabase/config.toml)",
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                 color = palette.textPrimary
             )
             Text(
-                text = "Deploy this repository to Netlify with netlify.toml and netlify/functions/api.js, then add these Environment Variables in Netlify Site configuration:",
+                text = "Deploy supabase/functions/api with supabase functions deploy api --no-verify-jwt, then add these secrets in Supabase Project Settings → Edge Functions → Secrets:",
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.textSecondary
             )
-            NetlifySetupEnvRow("EXNESS_API_KEY", "Your rotated Exness API key")
-            NetlifySetupEnvRow("EXNESS_SECRET", "Your rotated 128-char hex secret")
-            NetlifySetupEnvRow("EXNESS_ACCOUNT_ID", "Your numeric Exness demo account ID")
-            NetlifySetupEnvRow("APP_TOKEN", "Random secret (24+ chars) shared with this app")
-            NetlifySetupEnvRow("EXNESS_GATEWAY_HOST", "api.exness.com (optional default)")
+            SupabaseSetupEnvRow("EXNESS_API_KEY", "Your rotated Exness API key")
+            SupabaseSetupEnvRow("EXNESS_SECRET", "Your rotated 128-char hex secret")
+            SupabaseSetupEnvRow("EXNESS_ACCOUNT_ID", "Your numeric Exness demo account ID")
+            SupabaseSetupEnvRow("APP_TOKEN", "Random secret (24+ chars) shared with this app")
+            SupabaseSetupEnvRow("EXNESS_GATEWAY_HOST", "api.exness.com (optional default)")
             Text(
-                text = "Note: Netlify Functions are stateless HTTPS endpoints. Requests use a 60-second timeout for cold starts and quote streams fall back to REST polling.",
+                text = "Note: Supabase Edge Functions are short-lived HTTPS endpoints. Requests use a 60-second timeout for cold starts and quote streams fall back to REST polling.",
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.textMuted
             )
@@ -370,7 +370,7 @@ private fun ReadOnlyAccountTab(
     ExnessEndpointStateView(
         state = state.accountState,
         endpointLabel = "/account",
-        emptyHint = "Tap Load /account to fetch your demo account JSON from Netlify.",
+        emptyHint = "Tap Load /account to fetch your demo account JSON from Supabase.",
         onLoad = viewModel::loadAccount,
         copyTag = "readonly_copy_account_json_btn",
         retryTag = "readonly_load_account_btn"
@@ -458,7 +458,7 @@ private fun ReadOnlyInstrumentsTab(
     ExnessEndpointStateView(
         state = state.instrumentsState,
         endpointLabel = "/instruments",
-        emptyHint = "Tap Load /instruments to fetch the raw instruments JSON from Netlify.",
+        emptyHint = "Tap Load /instruments to fetch the raw instruments JSON from Supabase.",
         onLoad = viewModel::loadInstruments,
         displayJsonOverride = filteredJson,
         copyTag = "readonly_copy_instruments_json_btn",
