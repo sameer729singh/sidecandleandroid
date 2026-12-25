@@ -272,12 +272,12 @@ fun ExnessConnectionSettingsSection(
             OutlinedTextField(
                 value = backendUrlInput,
                 onValueChange = { backendUrlInput = it },
-                label = { Text("FastAPI Backend HTTPS URL") },
-                placeholder = { Text("https://sidecandleandroid.onrender.com") },
+                label = { Text("Netlify Backend HTTPS URL") },
+                placeholder = { Text("https://your-site.netlify.app") },
                 isError = backendUrlError != null,
                 supportingText = {
                     Text(
-                        text = backendUrlError ?: "Exness API keys remain strictly on your FastAPI server.",
+                        text = backendUrlError ?: "Exness API keys remain strictly in your Netlify env vars.",
                         color = if (backendUrlError != null) palette.coral else palette.textMuted
                     )
                 },

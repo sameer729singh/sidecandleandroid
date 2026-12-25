@@ -41,4 +41,13 @@
     <string name="action_add_strategy">New Strategy</string>
     <string name="action_save">Save</string>
     <string name="action_cancel">Cancel</string>
+
+    <!-- Chart Mode Toggle & Forex USD Macro WebView -->
+    <string name="chart_mode_live">Live Chart</string>
+    <string name="chart_mode_usd_macro">USD Macro</string>
+    <string name="usd_macro_back_desc">Go back in chart history</string>
+    <string name="usd_macro_reload_desc">Reload chart page</string>
+    <string name="usd_macro_dismiss_desc">Dismiss notice</string>
+    <string name="usd_macro_error_title">Unable to load chart</string>
+    <string name="usd_macro_retry">Retry</string>
 </resources>

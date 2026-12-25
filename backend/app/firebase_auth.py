@@ -104,7 +104,7 @@ class FirebaseTokenVerifier:
         if not expected_project:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Server FIREBASE_PROJECT_ID is not configured. Set it on Render and redeploy.",
+                detail="Server FIREBASE_PROJECT_ID is not configured. Set it in Netlify / backend environment variables and redeploy.",
             )
 
         token = raw_token.strip()

@@ -108,7 +108,7 @@ fun ExnessEndpointStateView(
                                 color = palette.textPrimary
                             )
                             Text(
-                                text = "Timeout is 60 seconds so a sleeping Render free server can wake up.",
+                                text = "Timeout is 60 seconds to tolerate Netlify Function cold starts.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.textSecondary
                             )
@@ -285,7 +285,7 @@ fun RawJsonBox(
 }
 
 @Composable
-fun RenderSetupEnvRow(label: String, value: String) {
+fun NetlifySetupEnvRow(label: String, value: String) {
     val palette = SideCandleTheme.palette
     Row(
         modifier = Modifier.fillMaxWidth(),

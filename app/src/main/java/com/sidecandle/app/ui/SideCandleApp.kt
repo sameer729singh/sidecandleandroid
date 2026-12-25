@@ -1115,7 +1115,7 @@ private fun SideCandleAuthenticatedApp(
                                 )
                             }
 
-                            // Sub-Route: Read-Only Exness Demo (Render server.js, GET only, raw JSON first)
+                            // Sub-Route: Read-Only Exness Demo (Netlify Function, GET only, raw JSON first)
                             composable(SideCandleRoutes.EXNESS_READ_ONLY) {
                                 val readOnlyViewModel: ExnessReadOnlyViewModel = viewModel()
                                 ExnessReadOnlyScreen(viewModel = readOnlyViewModel)

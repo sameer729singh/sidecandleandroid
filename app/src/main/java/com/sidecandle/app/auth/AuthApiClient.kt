@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Strict HTTPS OkHttp client for Side Candle's native FastAPI authentication endpoints.
- * Uses 60s read timeout to tolerate Render free-tier cold starts.
+ * Uses 60s read timeout to tolerate Netlify Function cold starts.
  */
 class AuthApiClient(
     private val httpClient: OkHttpClient = defaultOkHttpClient()
@@ -34,7 +34,7 @@ class AuthApiClient(
                 if (res.code == 404) {
                     throw AuthApiException(
                         404,
-                        "GET /health returned HTTP 404 (Not Found). Redeploy the updated backend/ Dockerfile service on Render."
+                        "GET /health returned HTTP 404 (Not Found). Redeploy your Netlify site with netlify.toml and netlify/functions/api.js."
                     )
                 }
                 if ((!res.isSuccessful && !(res.code == 503 && hasHealthContract)) || json == null) {

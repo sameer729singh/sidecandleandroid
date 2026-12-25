@@ -126,12 +126,13 @@ object AuthValidation {
             )
         }
         if (trimmed.contains("YOUR_CLOUD_RUN_BACKEND", ignoreCase = true) ||
-            trimmed.contains("YOUR_RENDER_BACKEND", ignoreCase = true)
+            trimmed.contains("YOUR_NETLIFY_BACKEND", ignoreCase = true) ||
+            trimmed.contains("your-site.netlify.app", ignoreCase = true)
         ) {
             throw IllegalArgumentException("Replace the placeholder with your real HTTPS backend URL.")
         }
         val withSchemeCheck = if (!trimmed.contains("://") && trimmed.contains('.') && !trimmed.contains(' ')) {
-            throw IllegalArgumentException("Start the URL with https:// (for example, https://your-service.onrender.com).")
+            throw IllegalArgumentException("Start the URL with https:// (for example, https://your-site.netlify.app).")
         } else {
             trimmed
         }
@@ -143,7 +144,7 @@ object AuthValidation {
         val authority = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
         val hostPart = authority.substringBefore(':').lowercase(Locale.US)
         if (hostPart.isBlank() || hostPart.contains(' ') || !hostPart.contains('.')) {
-            throw IllegalArgumentException("Invalid backend URL. Use https://your-service.onrender.com")
+            throw IllegalArgumentException("Invalid backend URL. Use https://your-site.netlify.app")
         }
         if (hostPart == "localhost" || hostPart.endsWith(".local") || hostPart.endsWith(".localhost")) {
             throw IllegalArgumentException("Use a deployed HTTPS backend URL (localhost is blocked).")

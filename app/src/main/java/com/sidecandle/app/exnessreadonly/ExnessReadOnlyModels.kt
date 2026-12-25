@@ -63,7 +63,7 @@ data class ExnessReadOnlyUiState(
     val instrumentSearchQuery: String = "",
     val selectedInstrument: String = "",
     val selectedTimeframe: ExnessReadOnlyTimeframe = ExnessReadOnlyTimeframe.M5,
-    val statusMessage: String = "Enter your Render HTTPS URL and APP_TOKEN to store them encrypted on this device.",
+    val statusMessage: String = "Enter your Netlify HTTPS URL and APP_TOKEN to store them encrypted on this device.",
     val statusIsError: Boolean = false
 )
 

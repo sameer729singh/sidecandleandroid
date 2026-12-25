@@ -8,19 +8,19 @@ import org.junit.Test
 class ExnessReadOnlyTest {
 
     @Test
-    fun renderUrlValidation_allowsHttpsAndBlocksHttpLocalhostPrivatePlaceholderAndKeys() {
+    fun netlifyUrlValidation_allowsHttpsAndBlocksHttpLocalhostPrivatePlaceholderAndKeys() {
         assertEquals(
-            "https://my-exness-demo.onrender.com",
-            ExnessReadOnlyClient.validateBackendHttpsUrl("https://my-exness-demo.onrender.com/")
+            "https://my-exness-demo.netlify.app",
+            ExnessReadOnlyClient.validateBackendHttpsUrl("https://my-exness-demo.netlify.app/")
         )
         listOf(
             "",
-            "http://my-exness-demo.onrender.com",
+            "http://my-exness-demo.netlify.app",
             "https://localhost:3000",
             "https://127.0.0.1:3000",
             "https://192.168.1.5",
-            "https://YOUR-APP.onrender.com",
-            "my-exness-demo.onrender.com",
+            "https://YOUR-SITE.netlify.app",
+            "my-exness-demo.netlify.app",
             "exnsk-1234567890abcdef",
             "a".repeat(128)
         ).forEach { bad ->
@@ -31,7 +31,7 @@ class ExnessReadOnlyTest {
 
     @Test
     fun appTokenValidation_requires24CharsAndRejectsExnessKeys() {
-        val validToken = "render_app_token_1234567890"
+        val validToken = "netlify_app_token_1234567890"
         assertEquals(validToken, ExnessReadOnlyClient.validateAppToken(validToken))
 
         listOf(
@@ -59,7 +59,7 @@ class ExnessReadOnlyTest {
 
     @Test
     fun secretScrubber_redactsAppTokenKeysHexAndBearerHeaders() {
-        val token = "super_secret_render_token_987654"
+        val token = "super_secret_netlify_token_987654"
         val raw = "token=$token key=exnsk-abcdef123456 hex=${"d".repeat(128)} Authorization: Bearer abc.def.ghi"
         val cleaned = ExnessReadOnlySecurity.scrub(raw, token)
         assertFalse(cleaned.contains(token))
@@ -78,7 +78,7 @@ class ExnessReadOnlyTest {
     }
 
     @Test
-    fun okHttpClient_uses60SecondTimeoutForRenderColdStarts() {
+    fun okHttpClient_uses60SecondTimeoutForNetlifyColdStarts() {
         val client = ExnessReadOnlyClient.defaultOkHttpClient()
         assertEquals(60_000, client.connectTimeoutMillis)
         assertEquals(60_000, client.readTimeoutMillis)

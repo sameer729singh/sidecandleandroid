@@ -1,0 +1,36 @@
+# Netlify configuration for Side Candle HTTPS API Gateway
+# NEVER commit real Exness API keys, secrets, or JWT signing keys to Git.
+# Set required variables in Netlify Dashboard -> Site configuration -> Environment variables:
+#   EXNESS_API_KEY
+#   EXNESS_SECRET_HEX
+#   EXNESS_ACCOUNT_ID
+#   JWT_SECRET_KEY          (random 48+ char secret)
+#   FIREBASE_PROJECT_ID     (e.g. alertview-38nqk)
+#   ALLOWED_USER_EMAILS     (optional comma-separated lowercase allowlist)
+#   EXNESS_PRIMARY_GATEWAY  (optional, default api.exness.com)
+#   EXNESS_FALLBACK_GATEWAY (optional, default api.exness-api.com)
+
+[build]
+  publish = "public"
+  functions = "netlify/functions"
+
+[functions]
+  node_bundler = "esbuild"
+
+[[redirects]]
+  from = "/health"
+  to = "/.netlify/functions/api/health"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/*"
+  to = "/.netlify/functions/api/api/:splat"
+  status = 200
+  force = true
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "no-referrer"

@@ -181,8 +181,10 @@ fun ChartWorkstationScreen(
     var chartModifyPosId by remember { mutableStateOf<Long?>(null) }
     var showAdvancedControls by rememberSaveable { mutableStateOf(false) }
     var showIndicatorDetails by rememberSaveable { mutableStateOf(false) }
+    var chartViewMode by rememberSaveable { mutableStateOf(ChartViewMode.LIVE) }
+    var selectedMacroPage by rememberSaveable { mutableStateOf(ForexUsdChartPage.OVERVIEW) }
 
-    BackHandler(enabled = isFullScreenChart) {
+    BackHandler(enabled = isFullScreenChart && chartViewMode == ChartViewMode.LIVE) {
         isFullScreenChart = false
     }
 
@@ -313,13 +315,37 @@ fun ChartWorkstationScreen(
             )
         }
     } else {
-        LazyColumn(
-            modifier = modifier
-                .fillMaxSize()
-                .widthIn(max = 920.dp),
-            contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 104.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+        Column(
+            modifier = modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            ChartViewModeToggle(
+                mode = chartViewMode,
+                onSelectMode = { mode ->
+                    chartViewMode = mode
+                    if (mode == ChartViewMode.USD_MACRO) {
+                        isFullScreenChart = false
+                    }
+                },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+            )
+            if (chartViewMode == ChartViewMode.USD_MACRO) {
+                ForexUsdMacroChartsPanel(
+                    selectedPage = selectedMacroPage,
+                    onSelectPage = { selectedMacroPage = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .widthIn(max = 920.dp),
+                    contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 104.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
             // 1. Clean Balance Hero Card (matches reference mockup; tap for Account Dashboard)
             item(key = "symbol_price_header") {
                 val pnl = state.totalFloatingPnlUsd
@@ -1152,6 +1178,8 @@ fun ChartWorkstationScreen(
                         Text("Open Full Feed Diagnostics", style = MaterialTheme.typography.labelMedium)
                     }
                 }
+            }
+        }
             }
         }
     }

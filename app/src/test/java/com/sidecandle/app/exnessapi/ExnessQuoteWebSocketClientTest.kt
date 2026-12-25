@@ -9,12 +9,12 @@ class ExnessQuoteWebSocketClientTest {
     @Test
     fun toWebSocketUrlConvertsHttpsAndHttpAndRejectsInvalidSchemes() {
         assertEquals(
-            "wss://sidecandleandroid.onrender.com/api/v1/exness/ws/quotes",
-            ExnessQuoteWebSocketClient.toWebSocketUrl("https://sidecandleandroid.onrender.com/")
+            "wss://sidecandleandroid.netlify.app/api/v1/exness/ws/quotes",
+            ExnessQuoteWebSocketClient.toWebSocketUrl("https://sidecandleandroid.netlify.app/")
         )
         assertEquals(
-            "wss://sidecandleandroid.onrender.com/api/v1/exness/ws/quotes",
-            ExnessQuoteWebSocketClient.toWebSocketUrl("HTTPS://sidecandleandroid.onrender.com")
+            "wss://sidecandleandroid.netlify.app/api/v1/exness/ws/quotes",
+            ExnessQuoteWebSocketClient.toWebSocketUrl("HTTPS://sidecandleandroid.netlify.app")
         )
         assertEquals(
             "ws://10.0.2.2:8000/api/v1/exness/ws/quotes",

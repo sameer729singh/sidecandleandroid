@@ -2,24 +2,23 @@
 
 Production-ready HTTPS gateway using **native JWT authentication (Argon2id password hashing + rotating refresh tokens)** and **SQLite / PostgreSQL** user storage. All Exness Trader API v1.0.2 credentials and Ed25519 request signing remain **strictly on the server** — zero broker keys ever live in the Android APK or Git repository.
 
-## Required Environment Variables (Render / Cloud Run)
+## Required Environment Variables (Netlify)
 
 - `EXNESS_API_KEY` — Your rotated Exness API key
 - `EXNESS_SECRET_HEX` — Your rotated 128-character hex Ed25519 secret key
 - `EXNESS_ACCOUNT_ID` — Your numeric Exness account ID (e.g., `21000216242`)
 - `JWT_SECRET_KEY` — Strong random 48+ character secret (`python3 -c "import secrets; print(secrets.token_urlsafe(48))"`)
-- `DATABASE_URL` — PostgreSQL URL on Render (defaults to `sqlite:///./sidecandle.db` for local dev)
+- `FIREBASE_PROJECT_ID` — Your Firebase Project ID (e.g., `alertview-38nqk`)
 - `ALLOWED_USER_EMAILS` — *(Recommended)* Comma-separated email allowlist (e.g., `you@example.com`)
 - `EXNESS_PRIMARY_GATEWAY` = `api.exness.com`
 - `EXNESS_FALLBACK_GATEWAY` = `api.exness-api.com`
 
-## Deploy on Render (Free Tier)
+## Deploy on Netlify
 
-1. Connect your GitHub repository to a **New Web Service**.
-2. Set **Root Directory** to `backend`.
-3. Choose **Docker** runtime (uses `backend/Dockerfile` automatically).
-4. Add the environment variables above.
-5. Verify `GET https://<your-service>.onrender.com/health` returns `{"status":"ok","database_ok":true,"auth_mode":"jwt",...}`.
+1. Connect your GitHub repository to a **New Site** on Netlify (it reads `netlify.toml` and `netlify/functions/api.js` automatically).
+2. Add the environment variables above in **Site configuration → Environment variables**.
+3. Deploy the site and verify `GET https://<your-site>.netlify.app/health` returns `{"status":"ok","database_ok":true,"auth_mode":"firebase_jwt",...}`.
+4. Note: Netlify Functions are stateless HTTPS endpoints and do not support persistent WebSockets (`/api/v1/exness/ws/quotes` returns `501`). The Android app automatically falls back to fast REST `/quotes` polling.
 
 ## Auth & Exness Endpoints
 

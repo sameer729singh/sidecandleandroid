@@ -66,7 +66,7 @@ import com.sidecandle.app.exnessreadonly.ExnessReadOnlyViewModel
 import com.sidecandle.app.ui.components.FintechCard
 
 /**
- * Strictly read-only Exness Demo data flow wired to the user's existing Node server.js on Render.
+ * Strictly read-only Exness Demo data flow wired to the user's Netlify Function.
  * Shows raw JSON first for /account, /instruments, and /candles so zero response fields are guessed.
  * Contains zero buy, sell, transfer, deposit, or Exness API key inputs.
  */
@@ -100,7 +100,7 @@ fun ExnessReadOnlyScreen(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Exness Demo · Render (Read-Only)",
+                        text = "Exness Demo · Netlify (Read-Only)",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = palette.textPrimary,
                         maxLines = 1,
@@ -200,7 +200,7 @@ private fun ReadOnlySettingsTab(
     FintechCard(modifier = Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
-                text = "Render Backend Credentials (Encrypted)",
+                text = "Netlify Backend Credentials (Encrypted)",
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                 color = palette.textPrimary
             )
@@ -213,12 +213,12 @@ private fun ReadOnlySettingsTab(
             OutlinedTextField(
                 value = urlInput,
                 onValueChange = { urlInput = it },
-                label = { Text("Render Backend HTTPS URL") },
-                placeholder = { Text("https://your-app.onrender.com") },
+                label = { Text("Netlify Backend HTTPS URL") },
+                placeholder = { Text("https://your-site.netlify.app") },
                 isError = urlError != null,
                 supportingText = {
                     Text(
-                        text = urlError ?: "Your deployed Node server.js URL on Render.",
+                        text = urlError ?: "Your deployed Netlify site URL.",
                         color = if (urlError != null) palette.coral else palette.textMuted
                     )
                 },
@@ -241,7 +241,7 @@ private fun ReadOnlySettingsTab(
                 placeholder = {
                     Text(
                         if (state.hasSavedToken) "Saved: ${state.savedTokenHint} (leave blank to keep)"
-                        else "Same APP_TOKEN set on Render"
+                        else "Same APP_TOKEN set in Netlify"
                     )
                 },
                 isError = tokenError != null,
@@ -318,22 +318,22 @@ private fun ReadOnlySettingsTab(
     FintechCard(modifier = Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = "Render Free Tier Setup (server.js)",
+                text = "Netlify Serverless Setup (netlify.toml)",
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                 color = palette.textPrimary
             )
             Text(
-                text = "Create a Web Service on Render pointing to your repo with server.js, set Start Command to node server.js (Node 18+), and add these Environment Variables on Render:",
+                text = "Deploy this repository to Netlify with netlify.toml and netlify/functions/api.js, then add these Environment Variables in Netlify Site configuration:",
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.textSecondary
             )
-            RenderSetupEnvRow("EXNESS_API_KEY", "Your rotated Exness API key")
-            RenderSetupEnvRow("EXNESS_SECRET", "Your rotated 128-char hex secret")
-            RenderSetupEnvRow("EXNESS_ACCOUNT_ID", "Your numeric Exness demo account ID")
-            RenderSetupEnvRow("APP_TOKEN", "Random secret (24+ chars) shared with this app")
-            RenderSetupEnvRow("EXNESS_GATEWAY_HOST", "api.exness.com (optional default)")
+            NetlifySetupEnvRow("EXNESS_API_KEY", "Your rotated Exness API key")
+            NetlifySetupEnvRow("EXNESS_SECRET", "Your rotated 128-char hex secret")
+            NetlifySetupEnvRow("EXNESS_ACCOUNT_ID", "Your numeric Exness demo account ID")
+            NetlifySetupEnvRow("APP_TOKEN", "Random secret (24+ chars) shared with this app")
+            NetlifySetupEnvRow("EXNESS_GATEWAY_HOST", "api.exness.com (optional default)")
             Text(
-                text = "Note: Render free tier sleeps after inactivity. Requests use a 60-second timeout so the first load can wake it up automatically.",
+                text = "Note: Netlify Functions are stateless HTTPS endpoints. Requests use a 60-second timeout for cold starts and quote streams fall back to REST polling.",
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.textMuted
             )
@@ -370,7 +370,7 @@ private fun ReadOnlyAccountTab(
     ExnessEndpointStateView(
         state = state.accountState,
         endpointLabel = "/account",
-        emptyHint = "Tap Load /account to fetch your demo account JSON from Render.",
+        emptyHint = "Tap Load /account to fetch your demo account JSON from Netlify.",
         onLoad = viewModel::loadAccount,
         copyTag = "readonly_copy_account_json_btn",
         retryTag = "readonly_load_account_btn"
@@ -458,7 +458,7 @@ private fun ReadOnlyInstrumentsTab(
     ExnessEndpointStateView(
         state = state.instrumentsState,
         endpointLabel = "/instruments",
-        emptyHint = "Tap Load /instruments to fetch the raw instruments JSON from Render.",
+        emptyHint = "Tap Load /instruments to fetch the raw instruments JSON from Netlify.",
         onLoad = viewModel::loadInstruments,
         displayJsonOverride = filteredJson,
         copyTag = "readonly_copy_instruments_json_btn",

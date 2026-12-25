@@ -55,7 +55,7 @@ class FirebaseAuthExchangeTest {
 
         val apiClient = AuthApiClient(httpClient = client)
         val result = apiClient.exchangeFirebaseToken(
-            baseUrl = "https://sidecandleandroid.onrender.com",
+            baseUrl = "https://sidecandleandroid.netlify.app",
             idToken = "fake-firebase-id-token"
         )
 
@@ -97,7 +97,7 @@ class FirebaseAuthExchangeTest {
 
         val apiClient = AuthApiClient(httpClient = client)
         val result = apiClient.exchangeFirebaseToken(
-            baseUrl = "https://sidecandleandroid.onrender.com",
+            baseUrl = "https://sidecandleandroid.netlify.app",
             idToken = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature123"
         )
 
