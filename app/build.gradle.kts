@@ -3,7 +3,15 @@ plugins {
   alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.secrets)
-  alias(libs.plugins.google.services)
+  alias(libs.plugins.google.services) apply false
+}
+
+if (
+  file("google-services.json").exists() ||
+  file("src/debug/google-services.json").exists() ||
+  file("src/release/google-services.json").exists()
+) {
+  apply(plugin = libs.plugins.google.services.get().pluginId)
 }
 
 android {
@@ -130,18 +138,19 @@ dependencies {
   implementation(libs.androidx.credentials.play.services)
   implementation(libs.googleid)
   implementation(libs.kotlinx.coroutines.play.services)
-  // implementation(libs.ktor.server.core)
-  // implementation(libs.ktor.server.cio)
-  // implementation(libs.ktor.server.websockets)
-  // implementation(libs.slf4j.nop)
+  implementation(libs.ktor.server.core)
+  implementation(libs.ktor.server.cio)
+  implementation(libs.ktor.server.websockets)
+  implementation(libs.slf4j.nop)
   // implementation(libs.androidx.work.runtime.ktx)
-  // implementation(libs.bouncycastle.bcprov)
+  implementation(libs.bouncycastle.bcprov)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.robolectric)
+  testImplementation("org.json:json:20240303")
   androidTestImplementation(platform(libs.androidx.compose.bom))
   androidTestImplementation(libs.androidx.compose.ui.test.junit4)
   androidTestImplementation(libs.androidx.espresso.core)

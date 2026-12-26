@@ -468,6 +468,13 @@ fun SettingsScreen(
             }
         }
 
+        // 0c. Hosted Exness API Server & Encrypted Vault
+        if (exnessTradingRepository != null) {
+            item(key = "settings_exness_host_section") {
+                ExnessConnectionSettingsSection(repository = exnessTradingRepository)
+            }
+        }
+
         // 1. Trading & Account Group Label
         item(key = "settings_trading_label") {
             Text(
