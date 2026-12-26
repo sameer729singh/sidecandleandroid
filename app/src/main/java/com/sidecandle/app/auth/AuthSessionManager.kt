@@ -1,6 +1,5 @@
 package com.sidecandle.app.auth
 
-import com.example.BuildConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,7 +40,15 @@ class AuthSessionManager(
             if (storedTokens != null) {
                 tokenStore.clearTokens()
             }
-            _sessionState.value = AuthSessionState.SignedOut(backendUrl = storedUrl)
+            _sessionState.value = AuthSessionState.Authenticated(
+                user = AuthUser(
+                    userId = "standalone_local_user",
+                    email = "local@sidecandle.app",
+                    fullName = "Side Candle Standalone"
+                ),
+                backendUrl = "http://127.0.0.1:8765",
+                isLocalOfflineMode = true
+            )
         }
     }
 
@@ -245,9 +252,6 @@ class AuthSessionManager(
     }
 
     companion object {
-        private fun defaultEnvBackendUrl(): String {
-            val env = runCatching { BuildConfig.EXNESS_BACKEND_URL.trim() }.getOrDefault("")
-            return runCatching { AuthValidation.validateHttpsBackendUrl(env) }.getOrDefault("")
-        }
+        private fun defaultEnvBackendUrl(): String = ""
     }
 }

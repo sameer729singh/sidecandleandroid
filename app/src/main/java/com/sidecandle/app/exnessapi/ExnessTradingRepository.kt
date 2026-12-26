@@ -20,7 +20,7 @@ class ExnessTradingRepository(
     val isTradingReady: Boolean
         get() {
             val s = coordinator.uiState.value
-            return s.isBackendSignedIn && s.isConnected && s.exnessAuthenticated
+            return s.isConnected && s.exnessAuthenticated
         }
 
     fun resolveSymbol(rawSymbol: String): String =

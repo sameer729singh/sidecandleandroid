@@ -50,4 +50,22 @@
     <string name="usd_macro_dismiss_desc">Dismiss notice</string>
     <string name="usd_macro_error_title">Unable to load chart</string>
     <string name="usd_macro_retry">Retry</string>
+
+    <!-- Embedded Backend Server & Connect Exness -->
+    <string name="backend_server_title">Embedded Backend Server</string>
+    <string name="connect_exness_title">Connect Exness API (Keystore)</string>
+    <string name="backend_reconcile_warning">Open positions and pending orders must be reconciled with Exness before live auto-trading can resume.</string>
+    <string name="backend_android_bg_notice">Side Candle runs its local server inside Android using a Foreground Service and WorkManager recovery. Android does not guarantee uninterrupted 24/7 execution across Doze, OEM battery restrictions, force-stop, reboot, or Android 15+ dataSync timeouts.</string>
+    <string name="connect_exness_security_note">Credentials are encrypted locally with Android Keystore AES-256-GCM and never logged or backed up. If your Exness API key uses strict IP whitelisting, mobile IP changes will block direct requests (HTTP 403).</string>
+    <string name="connect_exness_auto_setup_note">Side Candle automatically seeds Exness credentials from the AI Studio Secrets panel into Android Keystore and connects on launch—no manual typing required. For personal builds only: do not share APKs built with embedded secrets.</string>
+    <string name="connect_exness_missing_secrets_note">No Exness credentials are configured yet. Add EXNESS_ACCOUNT_ID, EXNESS_API_KEY, and EXNESS_SECRET_HEX in the AI Studio Secrets panel and rebuild—or expand Advanced: Manual Override below.</string>
+    <string name="connect_exness_restore_secrets">Restore from Build Secrets</string>
+    <string name="connect_exness_reconnect">Reconnect</string>
+    <string name="connect_exness_disconnect">Disconnect</string>
+    <string name="connect_exness_delete_keys">Delete Keys</string>
+    <string name="connect_exness_manual_override">Advanced: Manual Override</string>
+    <string name="connect_exness_manual_override_hint">Only needed to rotate or override credentials on-device without rebuilding.</string>
+    <string name="credential_diagnostics_title">Credential Validation Diagnostics</string>
+    <string name="credential_diagnostics_open">Credential Diagnostics</string>
+    <string name="credential_diagnostics_privacy_note">No API keys, secret keys, or partial values are displayed or logged on this screen. After fixing any variable in the AI Studio Secrets panel, rebuild the APK so the updated value is injected into BuildConfig.</string>
 </resources>

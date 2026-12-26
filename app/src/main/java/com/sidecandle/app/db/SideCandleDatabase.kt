@@ -28,9 +28,17 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MonitoringDiagnosticLogEntity::class,
         BotVersionEntity::class,
         TradeSnapshotEntity::class,
-        HedgeBasketEntity::class
+        HedgeBasketEntity::class,
+        BrokerAccountEntity::class,
+        CredentialsMetadataEntity::class,
+        OpenPositionCacheEntity::class,
+        PendingOrderCacheEntity::class,
+        TradingSettingsEntity::class,
+        ServerStatusEntity::class,
+        ServiceEventEntity::class,
+        ErrorLogEntity::class
     ],
-    version = 11,
+    version = 12,
     exportSchema = false
 )
 abstract class SideCandleDatabase : RoomDatabase() {
@@ -54,6 +62,7 @@ abstract class SideCandleDatabase : RoomDatabase() {
     abstract fun botVersionDao(): BotVersionDao
     abstract fun tradeSnapshotDao(): TradeSnapshotDao
     abstract fun hedgeBasketDao(): HedgeBasketDao
+    abstract fun embeddedBackendDao(): EmbeddedBackendDao
 
     companion object {
         @Volatile
@@ -482,6 +491,164 @@ abstract class SideCandleDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `broker_accounts` (
+                        `accountId` TEXT NOT NULL PRIMARY KEY,
+                        `brokerName` TEXT NOT NULL,
+                        `accountName` TEXT NOT NULL,
+                        `currency` TEXT NOT NULL,
+                        `leverage` TEXT NOT NULL,
+                        `tradeMode` TEXT NOT NULL,
+                        `accountStatus` TEXT NOT NULL,
+                        `executionMode` TEXT NOT NULL,
+                        `canTrade` INTEGER NOT NULL,
+                        `gatewayHost` TEXT NOT NULL,
+                        `accessPointUrl` TEXT NOT NULL,
+                        `balance` TEXT NOT NULL,
+                        `equity` TEXT NOT NULL,
+                        `usedMargin` TEXT NOT NULL,
+                        `freeMargin` TEXT NOT NULL,
+                        `unrealizedPnl` TEXT NOT NULL,
+                        `lastVerifiedAtMs` INTEGER NOT NULL,
+                        `updatedAtEpochMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `credentials_metadata` (
+                        `credentialId` TEXT NOT NULL PRIMARY KEY,
+                        `provider` TEXT NOT NULL,
+                        `label` TEXT NOT NULL,
+                        `accountId` TEXT NOT NULL,
+                        `maskedApiKeySuffix` TEXT NOT NULL,
+                        `keyPairValid` INTEGER NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `expiresAtEpochMs` INTEGER,
+                        `createdAtEpochMs` INTEGER NOT NULL,
+                        `lastUsedAtEpochMs` INTEGER NOT NULL,
+                        `lastErrorMessage` TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `open_positions_cache` (
+                        `positionId` TEXT NOT NULL PRIMARY KEY,
+                        `accountId` TEXT NOT NULL,
+                        `instrument` TEXT NOT NULL,
+                        `direction` TEXT NOT NULL,
+                        `volume` TEXT NOT NULL,
+                        `openPrice` TEXT NOT NULL,
+                        `currentPrice` TEXT NOT NULL,
+                        `stopLossPrice` TEXT NOT NULL,
+                        `takeProfitPrice` TEXT NOT NULL,
+                        `profit` TEXT NOT NULL,
+                        `state` TEXT NOT NULL,
+                        `createTime` TEXT NOT NULL,
+                        `comment` TEXT NOT NULL,
+                        `syncedAtEpochMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `pending_orders_cache` (
+                        `idempotencyKey` TEXT NOT NULL PRIMARY KEY,
+                        `brokerOrderId` TEXT NOT NULL,
+                        `operationId` TEXT NOT NULL,
+                        `accountId` TEXT NOT NULL,
+                        `instrument` TEXT NOT NULL,
+                        `orderType` TEXT NOT NULL,
+                        `side` TEXT NOT NULL,
+                        `volume` TEXT NOT NULL,
+                        `requestedPrice` TEXT NOT NULL,
+                        `stopLossPrice` TEXT NOT NULL,
+                        `takeProfitPrice` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `comment` TEXT NOT NULL,
+                        `errorCode` TEXT NOT NULL,
+                        `detailMessage` TEXT NOT NULL,
+                        `createdAtEpochMs` INTEGER NOT NULL,
+                        `updatedAtEpochMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `trading_settings` (
+                        `id` INTEGER NOT NULL PRIMARY KEY,
+                        `serverHost` TEXT NOT NULL,
+                        `serverPort` INTEGER NOT NULL,
+                        `autoStartServer` INTEGER NOT NULL,
+                        `monitoringEnabled` INTEGER NOT NULL,
+                        `tradingPaused` INTEGER NOT NULL,
+                        `reconcileRequired` INTEGER NOT NULL,
+                        `selectedInstrument` TEXT NOT NULL,
+                        `activeStrategyId` INTEGER,
+                        `activeStrategyName` TEXT NOT NULL,
+                        `defaultLotSize` REAL NOT NULL,
+                        `stopLossPoints` REAL NOT NULL,
+                        `takeProfitPoints` REAL NOT NULL,
+                        `maxTradesPerDay` INTEGER NOT NULL,
+                        `maxLossPerDayUsd` REAL NOT NULL,
+                        `oneOpenPerSymbol` INTEGER NOT NULL,
+                        `allowedSymbolsCsv` TEXT NOT NULL,
+                        `optionalProxyUrl` TEXT NOT NULL,
+                        `updatedAtEpochMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `server_status` (
+                        `id` INTEGER NOT NULL PRIMARY KEY,
+                        `serverState` TEXT NOT NULL,
+                        `brokerState` TEXT NOT NULL,
+                        `engineState` TEXT NOT NULL,
+                        `localAddress` TEXT NOT NULL,
+                        `port` INTEGER NOT NULL,
+                        `startedAtEpochMs` INTEGER NOT NULL,
+                        `lastHeartbeatEpochMs` INTEGER NOT NULL,
+                        `lastSuccessfulApiEpochMs` INTEGER NOT NULL,
+                        `lastError` TEXT NOT NULL,
+                        `openPositionsCount` INTEGER NOT NULL,
+                        `reconcileRequired` INTEGER NOT NULL,
+                        `updatedAtEpochMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `service_events` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `timestampEpochMs` INTEGER NOT NULL,
+                        `source` TEXT NOT NULL,
+                        `eventType` TEXT NOT NULL,
+                        `severity` TEXT NOT NULL,
+                        `message` TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `error_logs` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `timestampEpochMs` INTEGER NOT NULL,
+                        `component` TEXT NOT NULL,
+                        `errorCode` TEXT NOT NULL,
+                        `httpStatus` INTEGER,
+                        `message` TEXT NOT NULL,
+                        `resolved` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): SideCandleDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -499,9 +666,9 @@ abstract class SideCandleDatabase : RoomDatabase() {
                         MIGRATION_7_8,
                         MIGRATION_8_9,
                         MIGRATION_9_10,
-                        MIGRATION_10_11
+                        MIGRATION_10_11,
+                        MIGRATION_11_12
                     )
-                    .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }
             }

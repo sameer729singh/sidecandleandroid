@@ -526,7 +526,6 @@ class SideCandleApplication : Application() {
             container.autoBotRunController.start()
             container.marketDataEngine.ensureStarted()
             container.heartbeatMonitor.start()
-            container.exnessApiCoordinator.autoConnectIfConfigured()
             container.resumeActiveBotsInBackground(this@SideCandleApplication, fromBoot = false)
         }
     }

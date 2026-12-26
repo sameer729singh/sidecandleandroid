@@ -15,7 +15,6 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.theme.SideCandleTheme
 import com.sidecandle.app.SideCandleApplication
-import com.sidecandle.app.exnessapi.ExnessApiService
 import com.sidecandle.app.ui.SideCandleApp
 
 class MainActivity : FragmentActivity() {
@@ -118,9 +117,6 @@ class MainActivity : FragmentActivity() {
             app.container.marketDataEngine.selectSymbol(chartSymbol)
             app.container.alertCoordinator.requestOpenChart(chartSymbol)
             intent?.removeExtra(EXTRA_OPEN_CHART_SYMBOL)
-        }
-        if (intent?.getBooleanExtra(ExnessApiService.EXTRA_OPEN_EXNESS_API, false) == true) {
-            intent.removeExtra(ExnessApiService.EXTRA_OPEN_EXNESS_API)
         }
     }
 

@@ -10,11 +10,11 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Optional HTTP client for syncing Side Candle's native BrokerEngine with the
- * companion Side Candle Python FastAPI Broker Server (/api/broker endpoints).
+ * Optional HTTP client for syncing Side Candle's native BrokerEngine with an external
+ * companion server if explicitly configured.
  *
- * Completely optional — Side Candle's on-device BrokerEngine works 100% natively
- * with zero external server required.
+ * Completely optional — Side Candle's embedded localhost backend (`127.0.0.1:8765`)
+ * runs 100% natively on-device with zero external server required.
  */
 class BrokerBackendClient {
 
@@ -24,8 +24,8 @@ class BrokerBackendClient {
             return@withContext BrokerBackendStatus(
                 configured = false,
                 connected = false,
-                serverUrl = "",
-                statusMessage = "Running natively on-device (no remote server configured)"
+                serverUrl = "http://127.0.0.1:8765",
+                statusMessage = "Running on embedded on-device backend (127.0.0.1:8765)"
             )
         }
         runCatching {

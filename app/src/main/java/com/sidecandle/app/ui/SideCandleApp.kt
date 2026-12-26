@@ -99,8 +99,6 @@ import com.sidecandle.app.ui.autobotresult.AutoBotResultScreen
 import com.sidecandle.app.ui.autobotresult.AutoBotResultViewModel
 import com.sidecandle.app.ui.autobotresult.LiveBotRepository
 import com.sidecandle.app.ui.autobotrun.AutoBotRunScreen
-import com.sidecandle.app.exnessreadonly.ExnessReadOnlyViewModel
-import com.sidecandle.app.ui.broker.ExnessReadOnlyScreen
 import com.sidecandle.app.ui.broker.AutoTradeScreen
 import com.sidecandle.app.ui.broker.AutoTradingSettingsScreen
 import com.sidecandle.app.ui.broker.BrokerAccountDashboardScreen
@@ -260,7 +258,6 @@ private fun SideCandleAuthenticatedApp(
         currentRoute == SideCandleRoutes.BATTERY_GUIDE ||
         currentRoute == SideCandleRoutes.ALERT_SETTINGS ||
         currentRoute == SideCandleRoutes.BROKER_ACCOUNT ||
-        currentRoute == SideCandleRoutes.EXNESS_READ_ONLY ||
         currentRoute == SideCandleRoutes.AUTO_TRADING_SETTINGS ||
         currentRoute == SideCandleRoutes.AUTO_BOT_RESULT ||
         currentRoute == SideCandleRoutes.AUTO_BOT_RUN ||
@@ -412,8 +409,7 @@ private fun SideCandleAuthenticatedApp(
                     SideCandleRoutes.CONNECTION_HEALTH -> "Feed Health"
                     SideCandleRoutes.BATTERY_GUIDE -> "Background Setup"
                     SideCandleRoutes.ALERT_SETTINGS -> "Alert Settings"
-                    SideCandleRoutes.BROKER_ACCOUNT -> "Exness Account"
-                    SideCandleRoutes.EXNESS_READ_ONLY -> "Exness Demo"
+                    SideCandleRoutes.BROKER_ACCOUNT -> "Account"
                     SideCandleRoutes.AUTO_TRADING_SETTINGS -> "Auto-Trade Rules"
                     SideCandleRoutes.AUTO_BOT_RESULT -> "Auto Bot Result"
                     SideCandleRoutes.AUTO_BOT_RUN -> "AutoBot Run"
@@ -478,22 +474,24 @@ private fun SideCandleAuthenticatedApp(
                                 }
                             },
                             actions = {
-                                val balanceCompact = if (exnessMode.isConnected) {
-                                    "$${String.format(Locale.US, "%,.0f", exnessState.accountState.freeMarginDouble)}"
-                                } else {
-                                    "--"
+                                run {
+                                    val balanceCompact = if (exnessMode.isConnected) {
+                                        "$${String.format(Locale.US, "%,.0f", exnessState.accountState.freeMarginDouble)}"
+                                    } else {
+                                        "--"
+                                    }
+                                    ModeStatusPill(
+                                        exnessMode = exnessMode,
+                                        onClick = { navController.navigate(SideCandleRoutes.SETTINGS) }
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = balanceCompact,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = palette.textSecondary,
+                                        modifier = Modifier.padding(end = 2.dp)
+                                    )
                                 }
-                                ModeStatusPill(
-                                    exnessMode = exnessMode,
-                                    onClick = { navController.navigate(SideCandleRoutes.SETTINGS) }
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = balanceCompact,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = palette.textSecondary,
-                                    modifier = Modifier.padding(end = 2.dp)
-                                )
                                 val refreshRotation = remember { Animatable(0f) }
                                 IconButton(
                                     onClick = {
@@ -506,7 +504,9 @@ private fun SideCandleAuthenticatedApp(
                                         }
                                         viewModel.refreshEnvironment()
                                         viewModel.forceReconnectMarketFeed()
-                                        scope.launch { exnessTradingRepository.refreshAll() }
+                                        scope.launch {
+                                            exnessTradingRepository.refreshAll()
+                                        }
                                     },
                                     modifier = Modifier
                                         .padding(end = 2.dp)
@@ -1042,9 +1042,6 @@ private fun SideCandleAuthenticatedApp(
                                     onOpenExnessBroker = {
                                         navController.navigate(SideCandleRoutes.SETTINGS)
                                     },
-                                    onOpenExnessReadOnly = {
-                                        navController.navigate(SideCandleRoutes.EXNESS_READ_ONLY)
-                                    },
                                     onOpenAutoTradingSettings = {
                                         navigateTopLevel(SideCandleRoutes.AUTO_TRADE)
                                     },
@@ -1108,17 +1105,8 @@ private fun SideCandleAuthenticatedApp(
                                     },
                                     onOpenExnessSettings = {
                                         navController.navigate(SideCandleRoutes.SETTINGS)
-                                    },
-                                    onOpenExnessReadOnly = {
-                                        navController.navigate(SideCandleRoutes.EXNESS_READ_ONLY)
                                     }
                                 )
-                            }
-
-                            // Sub-Route: Read-Only Exness Demo (Supabase Edge Function, GET only, raw JSON first)
-                            composable(SideCandleRoutes.EXNESS_READ_ONLY) {
-                                val readOnlyViewModel: ExnessReadOnlyViewModel = viewModel()
-                                ExnessReadOnlyScreen(viewModel = readOnlyViewModel)
                             }
 
                             composable(SideCandleRoutes.CONNECTION_HEALTH) {

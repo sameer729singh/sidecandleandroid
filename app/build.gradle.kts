@@ -66,6 +66,22 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+  packaging {
+    resources {
+      excludes += setOf(
+        "META-INF/INDEX.LIST",
+        "META-INF/DEPENDENCIES",
+        "META-INF/LICENSE",
+        "META-INF/LICENSE.txt",
+        "META-INF/NOTICE",
+        "META-INF/NOTICE.txt",
+        "META-INF/AL2.0",
+        "META-INF/LGPL2.1",
+        "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
+        "META-INF/*.kotlin_module"
+      )
+    }
+  }
 }
 
 secrets {
@@ -114,6 +130,12 @@ dependencies {
   implementation(libs.androidx.credentials.play.services)
   implementation(libs.googleid)
   implementation(libs.kotlinx.coroutines.play.services)
+  // implementation(libs.ktor.server.core)
+  // implementation(libs.ktor.server.cio)
+  // implementation(libs.ktor.server.websockets)
+  // implementation(libs.slf4j.nop)
+  // implementation(libs.androidx.work.runtime.ktx)
+  // implementation(libs.bouncycastle.bcprov)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

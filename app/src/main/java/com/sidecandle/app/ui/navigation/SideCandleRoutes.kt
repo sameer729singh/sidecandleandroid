@@ -31,7 +31,6 @@ object SideCandleRoutes {
     const val BATTERY_GUIDE = "battery_guide"
     const val ALERT_SETTINGS = "alert_settings"
     const val BROKER_ACCOUNT = "broker_account"
-    const val EXNESS_READ_ONLY = "exness_read_only"
     const val AUTO_TRADING_SETTINGS = "auto_trading_settings"
     const val AUTO_BOT_RESULT = "auto_bot_result"
     const val AUTO_BOT_RUN = "auto_bot_run"

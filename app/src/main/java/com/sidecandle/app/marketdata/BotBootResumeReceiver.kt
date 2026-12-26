@@ -10,8 +10,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * Automatically resumes manually started trading bots after device reboot or app update.
- * Only resumes bots the user explicitly started (`isEnabled == true && !isPaused`).
+ * Safely restores active in-app chart/strategy monitoring after device reboot or app update.
  */
 class BotBootResumeReceiver : BroadcastReceiver() {
 

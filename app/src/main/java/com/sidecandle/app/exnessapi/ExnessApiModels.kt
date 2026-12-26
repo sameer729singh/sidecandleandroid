@@ -231,7 +231,7 @@ data class ExnessApiUiState(
     val dailyLossUsd: Double = 0.0,
     val latencyMs: Int = 0,
     val lastSyncMs: Long = 0L,
-    val statusBanner: String = "Configure your FastAPI HTTPS URL in Settings → Exness Connection.",
+    val statusBanner: String = "Open Settings → Connect Exness to store your API key securely.",
     val statusIsError: Boolean = false,
     val history: List<ExnessApiHistoryEntry> = emptyList()
 ) {

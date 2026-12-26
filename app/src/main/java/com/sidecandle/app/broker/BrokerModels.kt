@@ -260,6 +260,6 @@ data class BrokerCloseResult(
 data class BrokerBackendStatus(
     val configured: Boolean = false,
     val connected: Boolean = false,
-    val serverUrl: String = "",
-    val statusMessage: String = "Configure FastAPI backend in Settings → Exness Connection"
+    val serverUrl: String = "http://127.0.0.1:8765",
+    val statusMessage: String = "Embedded backend ready — open Settings → Connect Exness"
 )

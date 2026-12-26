@@ -62,7 +62,6 @@ fun BrokerAccountDashboardScreen(
     onOpenAutoTrade: () -> Unit,
     onOpenLivePositions: () -> Unit,
     onOpenExnessSettings: () -> Unit = {},
-    onOpenExnessReadOnly: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val account = state.brokerAccount
@@ -213,20 +212,6 @@ fun BrokerAccountDashboardScreen(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Bots")
                     }
-                }
-
-                OutlinedButton(
-                    onClick = onOpenExnessReadOnly,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(0.9.dp, DiagnosticCyan.copy(alpha = 0.6f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("account_open_exness_readonly_button")
-                ) {
-                    Icon(Icons.Filled.CloudQueue, contentDescription = null, tint = DiagnosticCyan, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Exness Demo (Read-Only JSON)", color = DiagnosticCyan, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
             }
         }

@@ -56,12 +56,6 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
-        <!-- Play-policy compliant Foreground Data Sync Service for Official Exness Trader API -->
-        <service
-            android:name="com.sidecandle.app.exnessapi.ExnessApiService"
-            android:exported="false"
-            android:foregroundServiceType="dataSync" />
-
         <!-- Auto-resume manually started trading bots after device reboot or app update -->
         <receiver
             android:name="com.sidecandle.app.marketdata.BotBootResumeReceiver"
