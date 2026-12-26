@@ -106,7 +106,8 @@ data class ExnessOrder(
     val side: String = "",
     val volume: String = "",
     val price: String = "",
-    val state: String = ""
+    val state: String = "",
+    val positionId: String = ""
 )
 
 data class ExnessDealItem(
@@ -231,9 +232,15 @@ data class ExnessApiUiState(
     val dailyLossUsd: Double = 0.0,
     val latencyMs: Int = 0,
     val lastSyncMs: Long = 0L,
-    val statusBanner: String = "Open Settings → Connect Exness to store your API key securely.",
+    val statusBanner: String = "Open Settings → Hosted Exness Server to connect your API key.",
     val statusIsError: Boolean = false,
-    val history: List<ExnessApiHistoryEntry> = emptyList()
+    val history: List<ExnessApiHistoryEntry> = emptyList(),
+    val embeddedServerRunning: Boolean = false,
+    val embeddedServerUrl: String = "http://127.0.0.1:8765",
+    val credentialsConfigured: Boolean = false,
+    val maskedApiKey: String = "",
+    val primaryGatewayHost: String = ExnessEd25519Signer.DEFAULT_PRIMARY_GATEWAY,
+    val fallbackGatewayHost: String = ExnessEd25519Signer.DEFAULT_FALLBACK_GATEWAY
 ) {
     val accountMode: ExnessAccountMode
         get() = ExnessAccountMode.resolve(isConnected && exnessAuthenticated, accountInfo)

@@ -178,6 +178,9 @@ object FirebaseGoogleAuthHelper {
     }
 
     private fun resolveWebClientId(context: Context): String? =
-        runCatching { context.getString(R.string.default_web_client_id).takeIf { it.isNotBlank() } }
-            .getOrNull()
+        runCatching {
+            val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+            if (resId == 0) return@runCatching null
+            context.getString(resId).takeIf { it.isNotBlank() }
+        }.getOrNull()
 }

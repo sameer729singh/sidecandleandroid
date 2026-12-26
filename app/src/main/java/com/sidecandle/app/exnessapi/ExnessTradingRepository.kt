@@ -53,6 +53,29 @@ class ExnessTradingRepository(
 
     fun updateSettings(updated: ExnessApiSettings) = coordinator.updateSettings(updated)
 
+    fun loadCredentials(): ExnessCredentials = coordinator.loadCredentials()
+
+    suspend fun saveCredentialsAndConnect(credentials: ExnessCredentials): Result<ExnessConnectionResult> =
+        coordinator.saveCredentialsAndConnect(credentials)
+
+    fun clearCredentials() = coordinator.clearCredentials()
+
+    fun startEmbeddedServer(): Result<String> = coordinator.startEmbeddedServer()
+
+    fun stopEmbeddedServer() = coordinator.stopEmbeddedServer()
+
+    fun localServerToken(): String = coordinator.localServerToken()
+
+    suspend fun getCandles(
+        instrument: String,
+        timeframe: String,
+        fromIso: String,
+        toIso: String? = null,
+        count: Int? = 200,
+        priceType: String = "bid"
+    ): Result<List<ExnessCandleBar>> =
+        coordinator.getCandles(instrument, timeframe, fromIso, toIso, count, priceType)
+
     suspend fun checkHealth(urlOverride: String? = null): Result<BackendHealth> =
         coordinator.checkBackendHealth(urlOverride)
 
