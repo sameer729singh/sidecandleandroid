@@ -107,6 +107,9 @@ fun LiquidSlideToTradeButton(
     onConfirmed: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    primaryColor: Color = TradeFlowColors.EmeraldPrimary,
+    brightColor: Color = TradeFlowColors.EmeraldBright,
+    deepColor: Color = TradeFlowColors.EmeraldDeep,
     onBoundsChanged: (androidx.compose.ui.geometry.Rect) -> Unit = {}
 ) {
     val density = LocalDensity.current
@@ -145,7 +148,11 @@ fun LiquidSlideToTradeButton(
     )
 
     val containerAlpha by animateFloatAsState(
-        targetValue = if (isDetachedInFlight) 0f else 1f,
+        targetValue = when {
+            isDetachedInFlight -> 0f
+            !enabled && executionPhase == TradeExecutionPhase.IDLE -> 0.72f
+            else -> 1f
+        },
         animationSpec = tween(durationMillis = if (reducedMotion) 0 else 180),
         label = "slider_container_alpha"
     )
@@ -210,7 +217,10 @@ fun LiquidSlideToTradeButton(
                 FloatingExecutionGlassChip(
                     symbol = symbol,
                     label = chipLabel,
-                    reducedMotion = reducedMotion
+                    reducedMotion = reducedMotion,
+                    primaryColor = primaryColor,
+                    brightColor = brightColor,
+                    deepColor = deepColor
                 )
             } else {
                 BoxWithConstraints(
@@ -219,11 +229,11 @@ fun LiquidSlideToTradeButton(
                         .shadow(
                             elevation = 8.dp,
                             shape = RoundedCornerShape(50),
-                            ambientColor = TradeFlowColors.EmeraldPrimary.copy(alpha = 0.35f),
-                            spotColor = TradeFlowColors.EmeraldPrimary.copy(alpha = 0.35f)
+                            ambientColor = primaryColor.copy(alpha = 0.35f),
+                            spotColor = primaryColor.copy(alpha = 0.35f)
                         )
                         .clip(RoundedCornerShape(50))
-                        .background(TradeFlowColors.EmeraldPrimary)
+                        .background(primaryColor)
                         .border(
                             width = 1.dp,
                             brush = Brush.verticalGradient(
@@ -325,9 +335,9 @@ fun LiquidSlideToTradeButton(
                                 .background(
                                     Brush.horizontalGradient(
                                         colors = listOf(
-                                            TradeFlowColors.EmeraldDeep,
-                                            TradeFlowColors.EmeraldBright,
-                                            TradeFlowColors.EmeraldBright.copy(alpha = 0.92f)
+                                            deepColor,
+                                            brightColor,
+                                            brightColor.copy(alpha = 0.92f)
                                         )
                                     )
                                 )
@@ -417,7 +427,7 @@ fun LiquidSlideToTradeButton(
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                             contentDescription = "Slide to execute",
-                            tint = TradeFlowColors.EmeraldPrimary,
+                            tint = primaryColor,
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -439,7 +449,10 @@ fun FloatingExecutionGlassChip(
     modifier: Modifier = Modifier,
     cornerRadiusDp: androidx.compose.ui.unit.Dp = 24.dp,
     reducedMotion: Boolean = rememberReducedMotion(),
-    showCheckmark: Boolean = true
+    showCheckmark: Boolean = true,
+    primaryColor: Color = TradeFlowColors.EmeraldPrimary,
+    brightColor: Color = TradeFlowColors.EmeraldBright,
+    deepColor: Color = TradeFlowColors.EmeraldDeep
 ) {
     val checkProgress = remember { Animatable(if (reducedMotion) 1f else 0f) }
     LaunchedEffect(showCheckmark, reducedMotion) {
@@ -475,16 +488,16 @@ fun FloatingExecutionGlassChip(
             .shadow(
                 elevation = 16.dp,
                 shape = shape,
-                ambientColor = TradeFlowColors.EmeraldBright.copy(alpha = 0.55f),
-                spotColor = TradeFlowColors.EmeraldBright.copy(alpha = 0.55f)
+                ambientColor = brightColor.copy(alpha = 0.55f),
+                spotColor = brightColor.copy(alpha = 0.55f)
             )
             .clip(shape)
             .background(
                 Brush.linearGradient(
                     colors = listOf(
-                        TradeFlowColors.EmeraldBright.copy(alpha = 0.96f),
-                        TradeFlowColors.EmeraldPrimary.copy(alpha = 0.94f),
-                        TradeFlowColors.EmeraldDeep.copy(alpha = 0.96f)
+                        brightColor.copy(alpha = 0.96f),
+                        primaryColor.copy(alpha = 0.94f),
+                        deepColor.copy(alpha = 0.96f)
                     )
                 )
             )

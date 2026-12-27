@@ -93,7 +93,7 @@ import kotlin.math.sin
  * Evaluates a cubic Bezier curve at parameter [t] in `0f..1f`.
  * Used for the detached floating glass chip's parabolic glide into the Open positions slot.
  */
-internal fun cubicBezierOffset(
+fun cubicBezierOffset(
     t: Float,
     p0: Offset,
     p1: Offset,
