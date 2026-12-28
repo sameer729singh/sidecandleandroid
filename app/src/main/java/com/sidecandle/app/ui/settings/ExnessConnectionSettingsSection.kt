@@ -45,6 +45,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -143,13 +144,13 @@ fun ExnessConnectionSettingsSection(
                     },
                     containerColor = when {
                         state.isConnected && state.exnessAuthenticated -> BullishEmeraldContainer
-                        state.embeddedServerRunning -> DiagnosticCyan.copy(alpha = 0.16f)
+                        state.embeddedServerRunning -> BullishEmeraldContainer
                         else -> BearishCrimsonContainer
                     },
                     contentColor = when {
-                        state.isConnected && state.exnessAuthenticated -> BullishEmerald
-                        state.embeddedServerRunning -> DiagnosticCyan
-                        else -> BearishCrimson
+                        state.isConnected && state.exnessAuthenticated -> Color(0xFFA7F3D0)
+                        state.embeddedServerRunning -> Color(0xFFA7F3D0)
+                        else -> Color(0xFFFECACA)
                     },
                     showDot = true,
                     pulseDot = state.isConnecting
@@ -161,17 +162,15 @@ fun ExnessConnectionSettingsSection(
                 val isErr = state.statusIsError || localError != null
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = if (isErr) BearishCrimsonContainer else BullishEmeraldContainer.copy(alpha = 0.35f),
-                    border = BorderStroke(
-                        0.8.dp,
-                        if (isErr) BearishCrimson.copy(alpha = 0.45f) else BullishEmerald.copy(alpha = 0.4f)
-                    ),
+                    color = if (isErr) BearishCrimsonContainer else BullishEmeraldContainer,
+                    border = null,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         text = localError ?: state.statusBanner,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (isErr) BearishCrimson else palette.textPrimary,
+                        fontFamily = FontFamily.Monospace,
+                        color = if (isErr) Color(0xFFFECACA) else Color(0xFFA7F3D0),
                         modifier = Modifier.padding(10.dp)
                     )
                 }

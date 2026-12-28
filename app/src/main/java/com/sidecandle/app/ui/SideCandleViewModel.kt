@@ -162,7 +162,7 @@ data class SideCandleUiState(
     val botPauseTimers: Map<String, BotPauseRecord> = emptyMap(),
     val hedgeBotState: HedgeBotRuntimeState = HedgeBotRuntimeState(),
     val closedHedgeBaskets: List<HedgeBasketEntity> = emptyList(),
-    val useDarkTheme: Boolean = false,
+    val useDarkTheme: Boolean = true,
     val newsFilterEnabled: Boolean = true,
     val newsFilterBufferMinutes: Int = 15,
     val newsFilterState: NewsFilterState = NewsFilterEngine.evaluate(System.currentTimeMillis(), true, 15)

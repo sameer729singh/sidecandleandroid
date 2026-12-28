@@ -980,10 +980,10 @@ fun ManualTradeScreen(
                             onCheckedChange = { autoProtectWithHedgeBot = it },
                             enabled = orderType == OrderExecutionType.MARKET,
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
+                                checkedThumbColor = if (palette.isDark) OnBullishEmerald else Color.White,
                                 checkedTrackColor = palette.emerald,
-                                uncheckedThumbColor = Color.White,
-                                uncheckedTrackColor = palette.hairline
+                                uncheckedThumbColor = if (palette.isDark) Color(0xFFC2C6D6) else Color.White,
+                                uncheckedTrackColor = if (palette.isDark) Color(0xFF32353C) else palette.hairline
                             ),
                             modifier = Modifier.testTag("manual_auto_protect_switch")
                         )
@@ -1702,10 +1702,12 @@ private fun LiveBidAskStripLeaf(
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             val sellSelected = selectedDirection == "SELL"
+            val sellSelectedBg = if (palette.isDark) Color(0xFF7F1D1D) else palette.coral
+            val sellSelectedFg = if (palette.isDark) Color(0xFFFECACA) else Color.White
             Surface(
                 onClick = { onSelectDirection("SELL") },
                 shape = CircleShape,
-                color = if (sellSelected) palette.coral else Color.Transparent,
+                color = if (sellSelected) sellSelectedBg else Color.Transparent,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxSize()
@@ -1731,21 +1733,23 @@ private fun LiveBidAskStripLeaf(
                         text = "SELL  ",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
-                        color = if (sellSelected) Color.White else palette.textSecondary
+                        color = if (sellSelected) sellSelectedFg else palette.textSecondary
                     )
                     OdometerText(
                         text = bid?.let { SmartAlertEngine.formatPrice(it) } ?: "--",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold).tabular(),
-                        color = if (sellSelected) Color.White else palette.coral
+                        color = if (sellSelected) sellSelectedFg else palette.coral
                     )
                 }
             }
 
             val buySelected = selectedDirection == "BUY"
+            val buySelectedBg = if (palette.isDark) Color(0xFF064E3B) else palette.emerald
+            val buySelectedFg = if (palette.isDark) Color(0xFFA7F3D0) else Color.White
             Surface(
                 onClick = { onSelectDirection("BUY") },
                 shape = CircleShape,
-                color = if (buySelected) palette.emerald else Color.Transparent,
+                color = if (buySelected) buySelectedBg else Color.Transparent,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxSize()
@@ -1771,12 +1775,12 @@ private fun LiveBidAskStripLeaf(
                         text = "BUY  ",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
-                        color = if (buySelected) Color.White else palette.textSecondary
+                        color = if (buySelected) buySelectedFg else palette.textSecondary
                     )
                     OdometerText(
                         text = ask?.let { SmartAlertEngine.formatPrice(it) } ?: "--",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold).tabular(),
-                        color = if (buySelected) Color.White else palette.emerald
+                        color = if (buySelected) buySelectedFg else palette.emerald
                     )
                 }
             }

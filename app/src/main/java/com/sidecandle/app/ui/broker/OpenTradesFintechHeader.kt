@@ -225,20 +225,24 @@ fun OpenFilterPillsRow(
                     color = if (isSelected) palette.royalBlue else palette.hairline
                 ),
                 modifier = Modifier
-                    .heightIn(min = 48.dp)
+                    .heightIn(min = 38.dp)
                     .clip(CircleShape)
                     .clickable { onSelect(filter) }
                     .testTag("open_filter_${filter.name.lowercase()}")
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                 ) {
                     Text(
                         text = label,
                         style = MaterialTheme.typography.labelMedium.tabular(),
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (isSelected) Color.White else palette.textSecondary,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                        color = if (isSelected) {
+                            if (palette.isDark) Color(0xFF002E6A) else Color.White
+                        } else {
+                            palette.textSecondary
+                        },
                         maxLines = 1
                     )
                 }

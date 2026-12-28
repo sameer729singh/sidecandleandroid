@@ -50,27 +50,27 @@ private val SideCandleLightColorScheme = lightColorScheme(
 )
 
 private val SideCandleDarkColorScheme = darkColorScheme(
-    primary = Color(0xFF10B981),
-    onPrimary = Color(0xFF032312),
-    primaryContainer = Color(0xFF0C2B1D),
-    onPrimaryContainer = Color(0xFF6EE7B7),
-    secondary = Color(0xFF38BDF8),
-    onSecondary = Color(0xFF042A3D),
-    secondaryContainer = Color(0xFF0F2536),
-    onSecondaryContainer = Color(0xFF7DD3FC),
-    tertiary = Color(0xFFF5B731),
-    onTertiary = Color(0xFF2B1C00),
-    tertiaryContainer = Color(0xFF2C2312),
-    onTertiaryContainer = Color(0xFFFAC858),
-    error = Color(0xFFEF4444),
-    onError = Color.White,
+    primary = DarkPrimaryBlue,
+    onPrimary = DarkOnPrimaryBlue,
+    primaryContainer = DarkPrimaryContainerBlue,
+    onPrimaryContainer = DarkOnPrimaryContainerBlue,
+    secondary = DarkSecondaryBlue,
+    onSecondary = DarkOnSecondaryBlue,
+    secondaryContainer = DarkSecondaryContainerBlue,
+    onSecondaryContainer = DarkOnSecondaryContainerBlue,
+    tertiary = DarkTertiaryPeach,
+    onTertiary = DarkOnTertiaryPeach,
+    tertiaryContainer = DarkTertiaryContainerPeach,
+    onTertiaryContainer = DarkOnTertiaryContainerPeach,
+    error = DarkError,
+    onError = DarkOnError,
     errorContainer = DarkErrorContainer,
     onErrorContainer = DarkOnErrorContainer,
     background = ObsidianBackground,
     onBackground = TextPrimary,
     surface = ObsidianBackground,
     onSurface = TextPrimary,
-    surfaceVariant = TerminalOutlineSubtle,
+    surfaceVariant = DarkOutlineVariant,
     onSurfaceVariant = TextSecondary,
     surfaceContainerLowest = SurfaceContainerLowest,
     surfaceContainerLow = SurfaceContainerLow,
@@ -79,16 +79,16 @@ private val SideCandleDarkColorScheme = darkColorScheme(
     surfaceContainerHighest = TerminalSurfaceHighest,
     outline = TerminalOutline,
     outlineVariant = TerminalOutlineSubtle,
-    inverseSurface = Color(0xFFF5F7FA),
-    inverseOnSurface = TerminalSurface,
-    inversePrimary = Color(0xFF10B981)
+    inverseSurface = InverseSurface,
+    inverseOnSurface = InverseOnSurface,
+    inversePrimary = InversePrimary
 )
 
 private val SideCandleShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(20.dp),
+    extraSmall = RoundedCornerShape(6.dp),
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
     extraLarge = RoundedCornerShape(24.dp)
 )
 

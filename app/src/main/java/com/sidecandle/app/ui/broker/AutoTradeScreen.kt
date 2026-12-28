@@ -683,8 +683,10 @@ fun AutoTradeScreen(
                             checked = botActive,
                             onCheckedChange = onToggleAutoTrading,
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = androidx.compose.ui.graphics.Color.White,
-                                checkedTrackColor = BullishEmerald
+                                checkedThumbColor = if (palette.isDark) OnBullishEmerald else androidx.compose.ui.graphics.Color.White,
+                                checkedTrackColor = BullishEmerald,
+                                uncheckedThumbColor = if (palette.isDark) androidx.compose.ui.graphics.Color(0xFFC2C6D6) else androidx.compose.ui.graphics.Color.White,
+                                uncheckedTrackColor = if (palette.isDark) androidx.compose.ui.graphics.Color(0xFF32353C) else palette.hairline
                             ),
                             modifier = Modifier.testTag("auto_trading_master_switch")
                         )
@@ -1015,6 +1017,18 @@ fun AutoTradeScreen(
                 com.sidecandle.app.hedgebot.HedgeBotStatus.PAUSED -> GoldAmber
                 com.sidecandle.app.hedgebot.HedgeBotStatus.OFF -> MaterialTheme.colorScheme.onSurfaceVariant
             }
+            val hbBadgeBg = when (hb.status) {
+                com.sidecandle.app.hedgebot.HedgeBotStatus.ACTIVE_MANAGING -> BullishEmeraldContainer
+                com.sidecandle.app.hedgebot.HedgeBotStatus.WAITING -> if (palette.isDark) Color(0xFF422006) else GoldAmber.copy(alpha = 0.14f)
+                com.sidecandle.app.hedgebot.HedgeBotStatus.PAUSED -> if (palette.isDark) Color(0xFF32353C) else GoldAmber.copy(alpha = 0.14f)
+                com.sidecandle.app.hedgebot.HedgeBotStatus.OFF -> if (palette.isDark) Color(0xFF32353C) else MaterialTheme.colorScheme.surfaceContainerHigh
+            }
+            val hbBadgeContent = when (hb.status) {
+                com.sidecandle.app.hedgebot.HedgeBotStatus.ACTIVE_MANAGING -> if (palette.isDark) Color(0xFFA7F3D0) else BullishEmerald
+                com.sidecandle.app.hedgebot.HedgeBotStatus.WAITING -> GoldAmber
+                com.sidecandle.app.hedgebot.HedgeBotStatus.PAUSED -> if (palette.isDark) Color(0xFFC2C6D6) else GoldAmber
+                com.sidecandle.app.hedgebot.HedgeBotStatus.OFF -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
             val hbLabel = when (hb.status) {
                 com.sidecandle.app.hedgebot.HedgeBotStatus.ACTIVE_MANAGING -> "ACTIVE"
                 com.sidecandle.app.hedgebot.HedgeBotStatus.WAITING -> "WAITING"
@@ -1026,7 +1040,10 @@ fun AutoTradeScreen(
                 onClick = onOpenHedgeBot,
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(0.9.dp, if (hbActive) hbBadgeColor.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant),
+                border = BorderStroke(
+                    if (palette.isDark) 1.dp else 0.9.dp,
+                    if (hbActive) hbBadgeColor.copy(alpha = 0.4f) else if (palette.isDark) Color(0x40424754) else MaterialTheme.colorScheme.outlineVariant
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 66.dp)
@@ -1044,7 +1061,7 @@ fun AutoTradeScreen(
                         modifier = Modifier
                             .size(38.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(if (hbActive) hbBadgeColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .background(if (hbActive) hbBadgeBg else MaterialTheme.colorScheme.surfaceContainerHigh)
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Shield,
@@ -1068,8 +1085,8 @@ fun AutoTradeScreen(
                             )
                             StatusBadge(
                                 label = hbLabel,
-                                containerColor = hbBadgeColor.copy(alpha = 0.14f),
-                                contentColor = hbBadgeColor,
+                                containerColor = hbBadgeBg,
+                                contentColor = hbBadgeContent,
                                 pulseDot = hbActive
                             )
                         }
@@ -1145,7 +1162,7 @@ fun AutoTradeScreen(
                             StatusBadge(
                                 label = etb.status.label.uppercase(),
                                 containerColor = if (etbActive) BullishEmeraldContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                contentColor = if (etbActive) BullishEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                                contentColor = if (etbActive) (if (palette.isDark) Color(0xFFA7F3D0) else BullishEmerald) else MaterialTheme.colorScheme.onSurfaceVariant,
                                 pulseDot = etbActive
                             )
                         }
@@ -1674,6 +1691,12 @@ internal fun NewsFilterScheduleDialog(
                 Switch(
                     checked = state.enabled,
                     onCheckedChange = onToggleEnabled,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = if (palette.isDark) OnBullishEmerald else Color.White,
+                        checkedTrackColor = BullishEmerald,
+                        uncheckedThumbColor = if (palette.isDark) Color(0xFFC2C6D6) else Color.White,
+                        uncheckedTrackColor = if (palette.isDark) Color(0xFF32353C) else palette.hairline
+                    ),
                     modifier = Modifier.testTag("news_filter_dialog_switch")
                 )
             }
@@ -1704,7 +1727,11 @@ internal fun NewsFilterScheduleDialog(
                                     text = "±${mins}m",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (selected) Color.White else palette.textSecondary
+                                    color = if (selected) {
+                                        if (palette.isDark) Color(0xFF002E6A) else Color.White
+                                    } else {
+                                        palette.textSecondary
+                                    }
                                 )
                             }
                         }
