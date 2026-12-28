@@ -117,13 +117,55 @@ import com.sidecandle.app.ui.components.StatusBadge
 import com.sidecandle.app.ui.components.TerminalCard
 import com.sidecandle.app.ui.components.TradeConfirmationToast
 import com.sidecandle.app.ui.components.WatchlistPickerDialog
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.lerp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.sidecandle.app.ui.components.rememberPriceFlash
 import com.sidecandle.app.ui.components.tactilePressScale
 import com.sidecandle.app.ui.components.tabular
+import com.sidecandle.app.ui.tradeflow.AnimatedRollingNumber
+import com.sidecandle.app.ui.tradeflow.CryptoIcon
+import com.sidecandle.app.ui.tradeflow.ExnessBadge
+import com.sidecandle.app.ui.tradeflow.FloatingExecutionGlassChip
+import com.sidecandle.app.ui.tradeflow.LiquidSlideToTradeButton
+import com.sidecandle.app.ui.tradeflow.LivePosition
+import com.sidecandle.app.ui.tradeflow.LivePositionCard
+import com.sidecandle.app.ui.tradeflow.PulsingLiveDot
+import com.sidecandle.app.ui.tradeflow.TradeExecutionPhase
+import com.sidecandle.app.ui.tradeflow.TradeExecutionRoute
+import com.sidecandle.app.ui.tradeflow.TradeFlowColors
+import com.sidecandle.app.ui.tradeflow.TradeSide
+import com.sidecandle.app.ui.tradeflow.TradeViewModel
+import com.sidecandle.app.ui.tradeflow.cubicBezierOffset
+import com.sidecandle.app.ui.tradeflow.formatSignedCurrency
+import com.sidecandle.app.ui.tradeflow.rememberReducedMotion
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 private val QUICK_LOTS = listOf("0.01", "0.05", "0.10", "0.50", "1.00")
 
@@ -309,7 +351,68 @@ fun ManualTradeScreen(
         }
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    val density = LocalDensity.current
+    val reducedMotion = rememberReducedMotion()
+    var showPreviewDialog by remember { mutableStateOf(false) }
+
+    var rootTopLeft by remember { mutableStateOf(Offset.Zero) }
+    var sliderBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
+    var targetSlotBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
+    var executionPhase by remember { mutableStateOf(TradeExecutionPhase.IDLE) }
+    var pendingDockPosition by remember { mutableStateOf<LivePosition?>(null) }
+
+    val glideProgress = remember { Animatable(0f) }
+    val dockExpandProgress = remember { Animatable(0f) }
+
+    LaunchedEffect(executionPhase, pendingDockPosition?.id, reducedMotion) {
+        val pending = pendingDockPosition
+        when (executionPhase) {
+            TradeExecutionPhase.IDLE -> {
+                glideProgress.snapTo(0f)
+                dockExpandProgress.snapTo(0f)
+            }
+            TradeExecutionPhase.MORPHING_TO_CHIP -> {
+                if (pending == null || reducedMotion) {
+                    pendingDockPosition = null
+                    executionPhase = TradeExecutionPhase.IDLE
+                    return@LaunchedEffect
+                }
+                glideProgress.snapTo(0f)
+                dockExpandProgress.snapTo(0f)
+                delay(220L)
+                executionPhase = TradeExecutionPhase.GLIDING_TO_SLOT
+            }
+            TradeExecutionPhase.GLIDING_TO_SLOT -> {
+                glideProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(
+                        durationMillis = 360,
+                        easing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
+                    )
+                )
+                executionPhase = TradeExecutionPhase.DOCKING_INTO_CARD
+            }
+            TradeExecutionPhase.DOCKING_INTO_CARD -> {
+                dockExpandProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = 0.80f,
+                        stiffness = Spring.StiffnessMedium
+                    )
+                )
+                pendingDockPosition = null
+                executionPhase = TradeExecutionPhase.IDLE
+            }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .onGloballyPositioned { coords ->
+                rootTopLeft = coords.localToRoot(Offset.Zero)
+            }
+    ) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -319,7 +422,7 @@ fun ManualTradeScreen(
             contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 108.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-        // 1a. Fail-Closed Disconnected Exness Guard Banner
+        // 1a. Fail-Closed Disconnected Exness Guard Banner (+ Preview Animation launcher)
         if (!exnessReady) {
             item(key = "exness_disconnected_guard_banner") {
                 Surface(
@@ -330,41 +433,68 @@ fun ManualTradeScreen(
                         .fillMaxWidth()
                         .testTag("manual_exness_disconnected_banner")
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 14.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.WarningAmber,
-                            contentDescription = null,
-                            tint = BearishCrimson,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Exness API Disconnected",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = BearishCrimson
-                            )
-                            Text(
-                                text = "Trading is locked until connected in Settings.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                        Button(
-                            onClick = onOpenAccountDashboard,
-                            colors = ButtonDefaults.buttonColors(containerColor = BearishCrimson),
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("manual_open_exness_settings_btn")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Settings", color = Color.White, fontWeight = FontWeight.Bold)
+                            Icon(
+                                imageVector = Icons.Filled.WarningAmber,
+                                contentDescription = null,
+                                tint = BearishCrimson,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Exness API Disconnected",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = BearishCrimson
+                                )
+                                Text(
+                                    text = "Connect in Settings to trade live, or preview the 2026 slide animation below.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { showPreviewDialog = true },
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, TradeFlowColors.EmeraldPrimary),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 42.dp)
+                                    .testTag("manual_preview_animation_btn")
+                            ) {
+                                Text(
+                                    "Preview Animation",
+                                    color = TradeFlowColors.EmeraldPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                            Button(
+                                onClick = onOpenAccountDashboard,
+                                colors = ButtonDefaults.buttonColors(containerColor = BearishCrimson),
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 42.dp)
+                                    .testTag("manual_open_exness_settings_btn")
+                            ) {
+                                Text("Settings", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
                         }
                     }
                 }
@@ -873,21 +1003,7 @@ fun ManualTradeScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val isLiveAcc = account.accountMode == com.sidecandle.app.domain.AccountMode.REAL
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = palette.heroNavyStart,
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = if (isLiveAcc) "EX" else "SC",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White
-                                    )
-                                }
-                            }
+                            ExnessBadge(size = 38.dp, cornerRadius = 10.dp)
                             Column {
                                 Text(
                                     text = if (exnessReady) "Exness Account" else "Exness Disconnected",
@@ -913,7 +1029,7 @@ fun ManualTradeScreen(
                     }
                 }
 
-                // V3.0 Direction-Colored Slide to BUY / SELL Bar (fail-closed when Exness is disconnected)
+                // 2026 Liquid-Glass Slide to BUY / SELL Bar with morph -> glide -> dock choreography
                 val activeDirLabel = if (orderType == OrderExecutionType.MARKET) {
                     selectedDirection
                 } else if (orderType == OrderExecutionType.BUY_LIMIT || orderType == OrderExecutionType.BUY_STOP) {
@@ -922,8 +1038,9 @@ fun ManualTradeScreen(
                     "SELL"
                 }
                 val isBuyDir = activeDirLabel == "BUY"
-                val slideStart = if (isBuyDir) palette.emerald else palette.coral
-                val slideEnd = if (isBuyDir) Color(0xFF10B981) else Color(0xFFF43F5E)
+                val slidePrimary = if (isBuyDir) TradeFlowColors.EmeraldPrimary else TradeFlowColors.CoralLoss
+                val slideBright = if (isBuyDir) TradeFlowColors.EmeraldBright else Color(0xFFF43F5E)
+                val slideDeep = if (isBuyDir) TradeFlowColors.EmeraldDeep else Color(0xFFDC2626)
                 LiveOrderSubmitPill(
                     activeDirLabel = activeDirLabel,
                     orderType = orderType,
@@ -933,10 +1050,28 @@ fun ManualTradeScreen(
                     emergencyStopActive = state.tradingLock.emergencyStopActive,
                     isSubmittingFallback = state.isSubmittingManualOrder,
                     autoProtectWithHedgeBot = autoProtectWithHedgeBot,
-                    accentStart = slideStart,
-                    accentEnd = slideEnd,
+                    primaryColor = slidePrimary,
+                    brightColor = slideBright,
+                    deepColor = slideDeep,
+                    executionPhase = executionPhase,
                     pendingOrderSideFlow = pendingOrderSideFlow,
-                    onConfirmed = { validateAndSubmit(activeDirLabel) }
+                    onBoundsChanged = { rect -> sliderBoundsInRoot = rect },
+                    onConfirmed = {
+                        validateAndSubmit(activeDirLabel)
+                        if (executionPhase == TradeExecutionPhase.IDLE && exnessReady) {
+                            val liveEntry = liveQuote?.lastPrice?.takeIf { it > 0.0 } ?: entryOverride ?: 0.0
+                            pendingDockPosition = LivePosition(
+                                symbol = activeSymbol,
+                                side = if (isBuyDir) TradeSide.BUY else TradeSide.SELL,
+                                volumeLots = lotValue,
+                                entryPrice = liveEntry,
+                                marginUsedUsd = estimate.estimatedMarginUsd,
+                                pnlUsd = 0.0
+                            )
+                            activeBookTab = 0
+                            executionPhase = TradeExecutionPhase.MORPHING_TO_CHIP
+                        }
+                    }
                 )
             }
         }
@@ -1049,17 +1184,74 @@ fun ManualTradeScreen(
             }
         }
 
-        // 4. Clean Segmented Switcher: Open Trades vs Pending Orders
+        // 4. Clean Segmented Switcher: Open Trades vs Pending Orders (with rolling odometer counts)
         item(key = "positions_pending_switch") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SegmentedPillSwitch(
-                    options = listOf(
-                        "Open (${state.openBrokerPositions.size})",
-                        "Pending (${state.pendingBrokerOrders.size})"
-                    ),
-                    selectedIndex = activeBookTab,
-                    onSelect = { activeBookTab = it },
-                    testTagPrefix = "manual_book_tab"
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Surface(
+                        onClick = { activeBookTab = 0 },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (activeBookTab == 0) TradeFlowColors.EmeraldPrimary else palette.cardSurface,
+                        border = if (activeBookTab == 0) null else BorderStroke(1.dp, palette.hairline),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                            .testTag("manual_book_tab_0")
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val tint = if (activeBookTab == 0) Color.White else palette.textSecondary
+                            Text("Open (", color = tint, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            AnimatedRollingNumber(
+                                value = state.openBrokerPositions.size.toString(),
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = tint
+                            )
+                            Text(")", color = tint, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Surface(
+                        onClick = { activeBookTab = 1 },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (activeBookTab == 1) TradeFlowColors.EmeraldPrimary else palette.cardSurface,
+                        border = if (activeBookTab == 1) null else BorderStroke(1.dp, palette.hairline),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                            .testTag("manual_book_tab_1")
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val tint = if (activeBookTab == 1) Color.White else palette.textSecondary
+                            Text("Pending (", color = tint, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            AnimatedRollingNumber(
+                                value = state.pendingBrokerOrders.size.toString(),
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = tint
+                            )
+                            Text(")", color = tint, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                // Invisible anchor marking the exact docking landing slot directly below Open/Pending tabs
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .onGloballyPositioned { coords ->
+                            val pos = coords.localToRoot(Offset.Zero)
+                            targetSlotBoundsInRoot = Rect(
+                                offset = pos,
+                                size = Size(coords.size.width.toFloat(), coords.size.height.toFloat())
+                            )
+                        }
                 )
                 if (activeBookTab == 0 && state.openBrokerPositions.size > 1) {
                     OutlinedButton(
@@ -1125,12 +1317,137 @@ fun ManualTradeScreen(
         }
         }
 
+        // Shared root overlay: floating glass chip glides along cubic-bezier arc and expands into LivePositionCard
+        val dockPos = pendingDockPosition
+        val showDockOverlay = dockPos != null &&
+            (executionPhase == TradeExecutionPhase.GLIDING_TO_SLOT ||
+                executionPhase == TradeExecutionPhase.DOCKING_INTO_CARD) &&
+            sliderBoundsInRoot.width > 0f &&
+            targetSlotBoundsInRoot.width > 0f
+        if (showDockOverlay) {
+            val isBuyDock = dockPos.side == TradeSide.BUY
+            val dockPrimary = if (isBuyDock) TradeFlowColors.EmeraldPrimary else TradeFlowColors.CoralLoss
+            val dockBright = if (isBuyDock) TradeFlowColors.EmeraldBright else Color(0xFFF43F5E)
+            val dockDeep = if (isBuyDock) TradeFlowColors.EmeraldDeep else Color(0xFFDC2626)
+
+            val startCenter = sliderBoundsInRoot.center - rootTopLeft
+            val targetTopCenter = Offset(
+                x = (targetSlotBoundsInRoot.left + targetSlotBoundsInRoot.right) / 2f,
+                y = targetSlotBoundsInRoot.top + with(density) { 42.dp.toPx() }
+            ) - rootTopLeft
+            val p1 = Offset(
+                x = startCenter.x + with(density) { 48.dp.toPx() },
+                y = startCenter.y + (targetTopCenter.y - startCenter.y) * 0.28f
+            )
+            val p2 = Offset(
+                x = targetTopCenter.x - with(density) { 16.dp.toPx() },
+                y = startCenter.y + (targetTopCenter.y - startCenter.y) * 0.78f
+            )
+            val glideT = glideProgress.value.coerceIn(0f, 1f)
+            val expandT = dockExpandProgress.value.coerceIn(0f, 1f)
+            val currentCenter = cubicBezierOffset(glideT, startCenter, p1, p2, targetTopCenter)
+            val midFlightScale = 1f + sin(glideT * PI).toFloat() * 0.04f
+            val chipWidthPx = with(density) { 220.dp.toPx() }
+            val fullWidthPx = targetSlotBoundsInRoot.width.coerceAtLeast(chipWidthPx)
+            val widthDp = with(density) { (chipWidthPx + (fullWidthPx - chipWidthPx) * expandT).toDp() }
+            val heightDp = lerp(48.dp, 74.dp, expandT)
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            x = (currentCenter.x - with(density) { widthDp.toPx() } / 2f).roundToInt(),
+                            y = (currentCenter.y - with(density) { heightDp.toPx() } / 2f).roundToInt()
+                        )
+                    }
+                    .width(widthDp)
+                    .height(heightDp)
+                    .graphicsLayer {
+                        val s = if (executionPhase == TradeExecutionPhase.GLIDING_TO_SLOT) midFlightScale else 1f
+                        scaleX = s
+                        scaleY = s
+                        rotationZ = if (executionPhase == TradeExecutionPhase.GLIDING_TO_SLOT) {
+                            -sin(glideT * PI).toFloat() * 2.5f
+                        } else {
+                            0f
+                        }
+                    }
+            ) {
+                if (expandT < 0.99f) {
+                    FloatingExecutionGlassChip(
+                        symbol = dockPos.symbol,
+                        label = "${dockPos.side.label} ${dockPos.formattedVolume} ${dockPos.symbol}",
+                        cornerRadiusDp = lerp(24.dp, 16.dp, expandT),
+                        reducedMotion = reducedMotion,
+                        showCheckmark = true,
+                        primaryColor = dockPrimary,
+                        brightColor = dockBright,
+                        deepColor = dockDeep,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = (1f - expandT * 1.15f).coerceIn(0f, 1f) }
+                    )
+                }
+                if (expandT > 0.01f) {
+                    LivePositionCard(
+                        position = dockPos,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer { alpha = expandT }
+                    )
+                }
+            }
+        }
+
         TradeConfirmationToast(
             visible = showToast,
             message = lastToastMsg,
             isSuccess = lastToastSuccess,
             modifier = Modifier.align(Alignment.TopCenter)
         )
+    }
+
+    // Interactive Liquid-Glass Preview Sandbox (works even before connecting Exness API keys)
+    if (showPreviewDialog) {
+        Dialog(
+            onDismissRequest = { showPreviewDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                val previewVm = remember { TradeViewModel(autoStartTicker = true) }
+                TradeExecutionRoute(viewModel = previewVm)
+                Surface(
+                    onClick = { showPreviewDialog = false },
+                    shape = CircleShape,
+                    color = TradeFlowColors.ExnessNavy.copy(alpha = 0.88f),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 68.dp)
+                        .testTag("close_preview_animation_btn")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Close preview",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Close Preview",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
+            }
+        }
     }
 
     // Modify SL / TP Dialog
@@ -1480,15 +1797,27 @@ private fun LiveAccountFreeMarginLine(
     val isStreaming = isQuoteStreamingFlow?.collectAsStateWithLifecycle()?.value == true
     val freeMargin = overlay?.freeMargin ?: fallbackFreeMargin
     val streamTag = if (exnessReady && isStreaming) " · WS Live" else ""
-    Text(
-        text = if (exnessReady) {
-            "$exnessModeBadge$streamTag · Free $${String.format(Locale.US, "%,.2f", freeMargin)}"
-        } else {
-            "Tap to open Settings → Exness Connection"
-        },
-        style = MaterialTheme.typography.labelSmall.tabular(),
-        color = if (exnessReady) palette.textSecondary else palette.coral
-    )
+    if (exnessReady) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "$exnessModeBadge$streamTag · Free ",
+                style = MaterialTheme.typography.labelSmall.tabular(),
+                color = palette.textSecondary,
+                maxLines = 1
+            )
+            AnimatedRollingNumber(
+                value = "$${String.format(Locale.US, "%,.2f", freeMargin)}",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = palette.textPrimary
+            )
+        }
+    } else {
+        Text(
+            text = "Tap to open Settings → Exness Connection",
+            style = MaterialTheme.typography.labelSmall.tabular(),
+            color = palette.coral
+        )
+    }
 }
 
 @Composable
@@ -1501,28 +1830,40 @@ private fun LiveOrderSubmitPill(
     emergencyStopActive: Boolean,
     isSubmittingFallback: Boolean,
     autoProtectWithHedgeBot: Boolean,
-    accentStart: Color,
-    accentEnd: Color,
+    primaryColor: Color,
+    brightColor: Color,
+    deepColor: Color,
+    executionPhase: TradeExecutionPhase,
     pendingOrderSideFlow: StateFlow<String?>?,
+    onBoundsChanged: (Rect) -> Unit,
     onConfirmed: () -> Unit
 ) {
     val pendingSide = pendingOrderSideFlow?.collectAsStateWithLifecycle()?.value
     val isSubmitting = isSubmittingFallback || pendingSide != null
     val isBuyDir = activeDirLabel == "BUY"
+    val formattedLots = String.format(Locale.US, "%.2f", lotValue)
     val slideLabel = when {
         !exnessReady -> "Connect Exness in Settings to Trade"
         pendingSide != null -> "Submitting $pendingSide…"
         isSubmittingFallback -> "Submitting Order…"
-        orderType == OrderExecutionType.MARKET -> "Slide to $activeDirLabel ${String.format(Locale.US, "%.2f", lotValue)} $activeSymbol"
+        orderType == OrderExecutionType.MARKET -> "Slide to $activeDirLabel $formattedLots $activeSymbol"
         else -> "Slide to $activeDirLabel (${orderType.label})"
     }
-    SlideToPlaceTradePill(
+    val chipLabel = if (autoProtectWithHedgeBot && orderType == OrderExecutionType.MARKET) {
+        "PROTECTED $activeDirLabel $formattedLots"
+    } else {
+        "$activeDirLabel $formattedLots $activeSymbol"
+    }
+    LiquidSlideToTradeButton(
         label = slideLabel,
+        chipLabel = chipLabel,
+        symbol = activeSymbol,
+        executionPhase = executionPhase,
         enabled = exnessReady && !isSubmitting && !emergencyStopActive,
-        isSubmitting = isSubmitting,
-        confirmedLabel = if (autoProtectWithHedgeBot && orderType == OrderExecutionType.MARKET) "Protected Order Sent" else "Order Sent",
-        accentStart = accentStart,
-        accentEnd = accentEnd,
+        primaryColor = primaryColor,
+        brightColor = brightColor,
+        deepColor = deepColor,
+        onBoundsChanged = onBoundsChanged,
         onConfirmed = onConfirmed,
         modifier = Modifier.testTag(if (isBuyDir) "manual_buy_button" else "manual_sell_button")
     )
@@ -1543,16 +1884,20 @@ private fun OpenPositionCard(
     val currentPrice = liveMark?.currentPrice ?: pos.currentPrice
     val floatingPnlUsd = liveMark?.floatingPnlUsd ?: pos.floatingPnlUsd
     val isPendingClose = pendingClosingIdsFlow?.collectAsStateWithLifecycle()?.value?.contains(pos.id) == true
-    val pnlColor = when {
-        floatingPnlUsd > 0.0 -> BullishEmerald
-        floatingPnlUsd < 0.0 -> BearishCrimson
-        else -> MaterialTheme.colorScheme.onSurface
-    }
+    val pnlColor by animateColorAsState(
+        targetValue = when {
+            floatingPnlUsd > 0.0 -> TradeFlowColors.EmeraldPrimary
+            floatingPnlUsd < 0.0 -> TradeFlowColors.CoralLoss
+            else -> MaterialTheme.colorScheme.onSurface
+        },
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+        label = "open_pos_pnl_color"
+    )
     val borderCol = when {
         isPendingClose -> GoldAmber.copy(alpha = 0.55f)
-        floatingPnlUsd > 0.0 -> BullishEmerald.copy(alpha = 0.35f)
-        floatingPnlUsd < 0.0 -> BearishCrimson.copy(alpha = 0.35f)
-        else -> MaterialTheme.colorScheme.outlineVariant
+        floatingPnlUsd > 0.0 -> TradeFlowColors.EmeraldPrimary.copy(alpha = 0.35f)
+        floatingPnlUsd < 0.0 -> TradeFlowColors.CoralLoss.copy(alpha = 0.35f)
+        else -> TradeFlowColors.BorderLight
     }
     TerminalCard(
         borderColor = borderCol
@@ -1563,43 +1908,72 @@ private fun OpenPositionCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
             ) {
-                StatusBadge(
-                    label = if (isPendingClose) "CLOSING…" else pos.direction,
-                    containerColor = when {
-                        isPendingClose -> GoldAmberContainer
-                        isBuy -> BullishEmeraldContainer
-                        else -> BearishCrimsonContainer
-                    },
-                    contentColor = when {
-                        isPendingClose -> GoldAmber
-                        isBuy -> BullishEmerald
-                        else -> BearishCrimson
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    CryptoIcon(symbol = pos.symbol, size = 34.dp)
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .offset(x = 2.dp, y = 2.dp)
+                            .border(1.5.dp, Color.White, RoundedCornerShape(5.dp))
+                            .background(Color.White, RoundedCornerShape(5.dp))
+                    ) {
+                        ExnessBadge(size = 16.dp, cornerRadius = 4.dp)
                     }
-                )
+                }
                 Column {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${pos.symbol} ·",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (isPendingClose) "CLOSING…" else "${pos.direction} ${String.format(Locale.US, "%.2f", pos.lotSize)}",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = when {
+                                isPendingClose -> GoldAmber
+                                isBuy -> TradeFlowColors.EmeraldPrimary
+                                else -> TradeFlowColors.CoralLoss
+                            }
+                        )
+                    }
                     Text(
-                        text = "${pos.symbol} • ${String.format(Locale.US, "%.2f", pos.lotSize)} lots",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "${SmartAlertEngine.formatPrice(pos.entryPrice)} → ${SmartAlertEngine.formatPrice(currentPrice)}",
+                        text = "Entry: ${SmartAlertEngine.formatPrice(pos.entryPrice)} → ${SmartAlertEngine.formatPrice(currentPrice)}",
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = JetBrainsMonoFontFamily,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
-            Text(
-                text = String.format(Locale.US, "%+.2f", floatingPnlUsd),
-                style = MaterialTheme.typography.titleMedium,
-                fontFamily = JetBrainsMonoFontFamily,
-                fontWeight = FontWeight.Bold,
-                color = pnlColor
-            )
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (!isPendingClose) {
+                    PulsingLiveDot(label = "LIVE", showPill = true)
+                } else {
+                    StatusBadge(
+                        label = "CLOSING",
+                        containerColor = GoldAmberContainer,
+                        contentColor = GoldAmber
+                    )
+                }
+                AnimatedRollingNumber(
+                    value = formatSignedCurrency(floatingPnlUsd),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = pnlColor
+                )
+            }
         }
 
         Row(

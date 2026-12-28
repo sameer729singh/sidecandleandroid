@@ -485,12 +485,21 @@ private fun SideCandleAuthenticatedApp(
                                         onClick = { navController.navigate(SideCandleRoutes.SETTINGS) }
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = balanceCompact,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = palette.textSecondary,
-                                        modifier = Modifier.padding(end = 2.dp)
-                                    )
+                                    if (exnessMode.isConnected) {
+                                        com.sidecandle.app.ui.tradeflow.AnimatedRollingNumber(
+                                            value = balanceCompact,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = palette.textSecondary,
+                                            modifier = Modifier.padding(end = 2.dp)
+                                        )
+                                    } else {
+                                        Text(
+                                            text = balanceCompact,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = palette.textSecondary,
+                                            modifier = Modifier.padding(end = 2.dp)
+                                        )
+                                    }
                                 }
                                 val refreshRotation = remember { Animatable(0f) }
                                 IconButton(
