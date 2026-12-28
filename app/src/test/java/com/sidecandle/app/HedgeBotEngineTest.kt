@@ -211,4 +211,40 @@ class HedgeBotEngineTest {
         val lowerMax = HedgeBotEngine.validateSettingEdit(base, base.copy(maxHedgeLegs = 1), twoLegs, setOf(20260501), false)
         assertFalse(lowerMax is HedgeEditValidation.Blocked)
     }
+
+    @Test
+    fun `buildActiveBasket updates leg and net basket PnL from live bid ask`() {
+        val cfg = HedgeBotConfig(isEnabled = true, symbol = "XAUUSD", includeSwapsAndCommissions = true)
+        val staleBuy = samplePosition(
+            id = 1,
+            direction = "BUY",
+            lotSize = 0.01,
+            entryPrice = 3595.567,
+            origin = "MANUAL",
+            magicNumber = 0,
+            floatingPnlUsd = -0.60 // Stale Room snapshot
+        )
+        val staleSell = samplePosition(
+            id = 2,
+            direction = "SELL",
+            lotSize = 0.01,
+            entryPrice = 3595.621,
+            origin = "BOT",
+            magicNumber = 202602,
+            floatingPnlUsd = 0.0 // Stale Room snapshot
+        )
+
+        val basket = HedgeBotEngine.buildActiveBasket(
+            config = cfg,
+            openPositions = listOf(staleBuy, staleSell),
+            currentSpreadPoints = 20.0,
+            bid = 3594.939,
+            ask = 3595.139
+        )!!
+
+        assertEquals(-0.63, basket.legs.first { it.id == 1L }.floatingPnlUsd, 0.01)
+        assertEquals(0.48, basket.legs.first { it.id == 2L }.floatingPnlUsd, 0.01)
+        assertEquals(-0.15, basket.netBasketPnlUsd, 0.01)
+        assertEquals("-$0.15", HedgeBotEngine.formatSignedUsd(basket.netBasketPnlUsd))
+    }
 }

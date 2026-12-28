@@ -4,6 +4,7 @@ import android.content.Context
 import com.sidecandle.app.alerts.SmartAlertEngine
 import com.sidecandle.app.data.SideCandleRepository
 import com.sidecandle.app.db.BrokerPositionEntity
+import com.sidecandle.app.exnessapi.ExnessApiUiState
 import com.sidecandle.app.exnessapi.ExnessTradingRepository
 import com.sidecandle.app.marketdata.LiveQuoteTick
 import kotlinx.coroutines.sync.Mutex
@@ -255,6 +256,16 @@ class BrokerEngine(
         )
     }
 
+    suspend fun reconcileWithExnessState(exState: ExnessApiUiState): Int = mutex.withLock {
+        val connected = exState.isConnected && exState.exnessAuthenticated && exState.lastSyncMs > 0L
+        if (!connected) return 0
+        positionManager.reconcileWithExness(
+            exnessOpenPositions = exState.openPositions,
+            exnessDeals = exState.dealsHistory,
+            lastSyncMs = exState.lastSyncMs
+        )
+    }
+
     suspend fun closePosition(positionId: Long): BrokerCloseResult = mutex.withLock {
         val pos = positionManager.getPositionById(positionId)
             ?: return BrokerCloseResult(false, message = "Open position not found.")
@@ -276,7 +287,28 @@ class BrokerEngine(
                 BrokerCloseResult(true, exitPrice = exitPrice, realizedPnlUsd = pos.floatingPnlUsd, message = msg)
             },
             onFailure = { err ->
-                BrokerCloseResult(false, message = err.message ?: "Exness close position failed.")
+                val errMsg = err.message ?: "Exness close position failed."
+                if (PositionManager.isAlreadyClosedOnBrokerError(errMsg)) {
+                    val refreshed = repo.refreshBalance().isSuccess
+                    val latest = repo.state.value
+                    val absent = refreshed &&
+                        latest.isConnected &&
+                        latest.exnessAuthenticated &&
+                        latest.openPositions.none { it.positionId.trim() == ticket.trim() }
+                    if (absent) {
+                        val deal = PositionManager.matchClosingDeal(pos, latest.dealsHistory)
+                        val exitPrice = deal?.price?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: pos.currentPrice
+                        val realizedPnl = deal?.profit?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: pos.floatingPnlUsd
+                        positionManager.markPositionClosed(pos, exitPrice, realizedPnl, "Closed externally on Exness (synced)")
+                        return@fold BrokerCloseResult(
+                            true,
+                            exitPrice = exitPrice,
+                            realizedPnlUsd = realizedPnl,
+                            message = "Position #$ticket was already closed on Exness — synced app."
+                        )
+                    }
+                }
+                BrokerCloseResult(false, message = errMsg)
             }
         )
     }
@@ -308,7 +340,23 @@ class BrokerEngine(
                 BrokerCloseResult(true, exitPrice = pos.currentPrice, message = msg)
             },
             onFailure = { err ->
-                BrokerCloseResult(false, message = err.message ?: "Exness partial close failed.")
+                val errMsg = err.message ?: "Exness partial close failed."
+                if (PositionManager.isAlreadyClosedOnBrokerError(errMsg) && repo.refreshBalance().isSuccess) {
+                    val latest = repo.state.value
+                    if (latest.isConnected && latest.exnessAuthenticated && latest.openPositions.none { it.positionId.trim() == ticket.trim() }) {
+                        val deal = PositionManager.matchClosingDeal(pos, latest.dealsHistory)
+                        val exitPrice = deal?.price?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: pos.currentPrice
+                        val realizedPnl = deal?.profit?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: pos.floatingPnlUsd
+                        positionManager.markPositionClosed(pos, exitPrice, realizedPnl, "Closed externally on Exness (synced)")
+                        return@fold BrokerCloseResult(
+                            true,
+                            exitPrice = exitPrice,
+                            realizedPnlUsd = realizedPnl,
+                            message = "Position #$ticket was already closed on Exness — synced app."
+                        )
+                    }
+                }
+                BrokerCloseResult(false, message = errMsg)
             }
         )
     }
@@ -316,14 +364,20 @@ class BrokerEngine(
     suspend fun closeAllPositions(): Pair<Int, Double> = mutex.withLock {
         val repo = exnessRepositoryProvider() ?: return 0 to 0.0
         if (!repo.isTradingReady) return 0 to 0.0
+        val roomOpenByTicket = positionManager.getOpenPositions().associateBy { it.brokerOrderId.trim() }
         val exnessOpen = repo.state.value.openPositions
         var closedCount = 0
         var totalPnl = 0.0
         for (pos in exnessOpen) {
             val res = repo.closePosition(pos.positionId, volume = null, instrumentLabel = pos.instrument)
             if (res.isSuccess) {
+                val pnl = pos.profit.toDoubleOrNull() ?: 0.0
                 closedCount++
-                totalPnl += pos.profit.toDoubleOrNull() ?: 0.0
+                totalPnl += pnl
+                roomOpenByTicket[pos.positionId.trim()]?.let { roomPos ->
+                    val exitPrice = pos.currentPrice.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: roomPos.currentPrice
+                    positionManager.markPositionClosed(roomPos, exitPrice, pnl, "Closed All via Exness #${pos.positionId}")
+                }
             }
         }
         closedCount to (round(totalPnl * 100.0) / 100.0)
@@ -354,6 +408,7 @@ class BrokerEngine(
         val legs = positionManager.getOpenPositions().filter { it.basketId == basketId }
         var closedCount = 0
         var totalPnl = 0.0
+        var sawAlreadyClosed = false
         for (leg in legs) {
             val ticket = leg.brokerOrderId.ifBlank { continue }
             val res = repo.closePosition(ticket, volume = null, instrumentLabel = leg.symbol)
@@ -362,6 +417,18 @@ class BrokerEngine(
                 positionManager.markPositionClosed(leg, leg.currentPrice, pnl, "$reasonLabel #$ticket")
                 closedCount++
                 totalPnl += pnl
+            } else if (PositionManager.isAlreadyClosedOnBrokerError(res.exceptionOrNull()?.message)) {
+                sawAlreadyClosed = true
+            }
+        }
+        if (sawAlreadyClosed && repo.refreshBalance().isSuccess) {
+            val latest = repo.state.value
+            if (latest.isConnected && latest.exnessAuthenticated && latest.lastSyncMs > 0L) {
+                positionManager.reconcileWithExness(
+                    exnessOpenPositions = latest.openPositions,
+                    exnessDeals = latest.dealsHistory,
+                    lastSyncMs = latest.lastSyncMs
+                )
             }
         }
         closedCount to (round(totalPnl * 100.0) / 100.0)

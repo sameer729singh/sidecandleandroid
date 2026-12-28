@@ -1,6 +1,7 @@
 package com.sidecandle.app.hedgebot
 
 import com.sidecandle.app.broker.InstrumentSymbolResolver
+import com.sidecandle.app.broker.LivePositionMarkTracker
 import com.sidecandle.app.broker.MarginCalculator
 import com.sidecandle.app.db.BrokerPositionEntity
 import java.util.Locale
@@ -127,8 +128,12 @@ object HedgeBotEngine {
         config: HedgeBotConfig,
         openPositions: List<BrokerPositionEntity>,
         currentSpreadPoints: Double,
-        referencePrice: Double? = null
+        referencePrice: Double? = null,
+        bid: Double? = null,
+        ask: Double? = null
     ): HedgeActiveBasket? {
+        val hasLiveBidAsk = bid != null && ask != null &&
+            bid.isFinite() && ask.isFinite() && bid > 0.0 && ask > 0.0
         val matched = openPositions
             .filter {
                 !it.basketId.isNullOrBlank() &&
@@ -138,7 +143,15 @@ object HedgeBotEngine {
 
         if (matched.isEmpty()) return null
         val basketId = matched.first().basketId ?: return null
-        val basketLegs = matched.filter { it.basketId == basketId }
+        val basketLegs = matched
+            .filter { it.basketId == basketId }
+            .map { leg ->
+                if (hasLiveBidAsk) {
+                    LivePositionMarkTracker.markPosition(leg, bid, ask)
+                } else {
+                    leg
+                }
+            }
         if (basketLegs.isEmpty()) return null
 
         val manualLeg = basketLegs.firstOrNull { it.origin.equals("MANUAL", ignoreCase = true) || it.magicNumber == 0 }

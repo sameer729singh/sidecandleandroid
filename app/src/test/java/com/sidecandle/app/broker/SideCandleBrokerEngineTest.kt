@@ -271,4 +271,71 @@ class SideCandleBrokerEngineTest {
         assertEquals("STOP_LOSS", ExecutionEngine.checkSlTpTrigger(sellPos, bid = 2660.2, ask = 2660.5)?.reason)
         assertEquals("TAKE_PROFIT", ExecutionEngine.checkSlTpTrigger(sellPos, bid = 2629.2, ask = 2629.5)?.reason)
     }
+
+    @Test
+    fun findExternallyClosedPositionsDetectsTradesClosedOnExnessWebsiteSafely() {
+        val syncTime = 20_000L
+        val openStill = BrokerPositionEntity(
+            id = 1L,
+            brokerOrderId = "1001",
+            idempotencyKey = "k-1",
+            symbol = "XAUUSD",
+            direction = "BUY",
+            lotSize = 0.01,
+            entryPrice = 3595.0,
+            currentPrice = 3595.0,
+            executionMethod = BrokerExecutionMode.EXNESS_API.name,
+            accountMode = "REAL",
+            strategyName = "HedgeBot Manual Entry",
+            executionStatus = "OPEN",
+            openedAtEpochMs = 10_000L
+        )
+        val closedExternally = openStill.copy(id = 2L, brokerOrderId = "1002", idempotencyKey = "k-2")
+        val markedClosedOnExness = openStill.copy(id = 3L, brokerOrderId = "1003", idempotencyKey = "k-3")
+        val openedAfterSync = openStill.copy(id = 4L, brokerOrderId = "1004", idempotencyKey = "k-4", openedAtEpochMs = 25_000L)
+        val nonExnessLocal = openStill.copy(
+            id = 5L,
+            brokerOrderId = "1005",
+            idempotencyKey = "k-5",
+            executionMethod = "PAPER_BROKER"
+        )
+
+        val exnessOpen = listOf(
+            com.sidecandle.app.exnessapi.ExnessPosition(
+                positionId = "1001",
+                instrument = "XAUUSDm",
+                direction = "BUY",
+                volume = "0.01",
+                state = "open"
+            ),
+            com.sidecandle.app.exnessapi.ExnessPosition(
+                positionId = "1003",
+                instrument = "XAUUSDm",
+                direction = "SELL",
+                volume = "0.01",
+                state = "closed"
+            )
+        )
+
+        // Never close when unsynced (lastSyncMs <= 0)
+        assertTrue(
+            PositionManager.findExternallyClosedPositions(
+                listOf(openStill, closedExternally),
+                exnessOpen,
+                lastSyncMs = 0L
+            ).isEmpty()
+        )
+
+        val toClose = PositionManager.findExternallyClosedPositions(
+            roomOpenPositions = listOf(openStill, closedExternally, markedClosedOnExness, openedAfterSync, nonExnessLocal),
+            exnessOpenPositions = exnessOpen,
+            lastSyncMs = syncTime
+        )
+        assertEquals(listOf("1002", "1003"), toClose.map { it.brokerOrderId })
+
+        assertTrue(PositionManager.isAlreadyClosedOnBrokerError("Position not found"))
+        assertTrue(PositionManager.isAlreadyClosedOnBrokerError("Order 1002 already closed"))
+        assertTrue(PositionManager.isAlreadyClosedOnBrokerError("Invalid position ticket"))
+        assertFalse(PositionManager.isAlreadyClosedOnBrokerError("Network timeout"))
+    }
 }
