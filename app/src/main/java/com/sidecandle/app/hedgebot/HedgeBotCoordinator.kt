@@ -91,8 +91,16 @@ class HedgeBotCoordinator(
                 cachedOpenPositions = openPositions
                 _state.update { cur ->
                     val marginMode = marginModeProvider()
-                    val spreadPts = resolveCurrentSpreadPoints(cfg.symbol)
-                    val basket = HedgeBotEngine.buildActiveBasket(cfg, openPositions, spreadPts)
+                    val quote = orchestrator.brokerEngine.getLiveQuote(cfg.symbol)
+                    val spreadPts = quote?.spreadPoints ?: 0.0
+                    val basket = HedgeBotEngine.buildActiveBasket(
+                        config = cfg,
+                        openPositions = openPositions,
+                        currentSpreadPoints = spreadPts,
+                        referencePrice = quote?.lastPrice,
+                        bid = quote?.bid,
+                        ask = quote?.ask
+                    )
                     val status = HedgeBotEngine.resolveStatus(cfg, basket)
                     val dupWarn = if (cfg.magicNumber in otherBotMagicProvider()) {
                         "Magic #${cfg.magicNumber} matches another bot — change to avoid clashes."
@@ -184,11 +192,23 @@ class HedgeBotCoordinator(
     private suspend fun processLivePriceTick(symbol: String, tick: LiveQuoteTick) {
         val cfg = _state.value.config
         if (!InstrumentSymbolResolver.isSameInstrument(symbol, cfg.symbol)) return
-        val openPositions = cachedOpenPositions
+        val openPositions = orchestrator.liveOpenPositions.value.ifEmpty { cachedOpenPositions }
+        val brokerQuote = orchestrator.brokerEngine.getLiveQuote(cfg.symbol)
+        val bid = brokerQuote?.bid?.takeIf { it.isFinite() && it > 0.0 } ?: tick.bid
+        val ask = brokerQuote?.ask?.takeIf { it.isFinite() && it > 0.0 } ?: tick.ask
         val point = MarginCalculator.pointSize(cfg.symbol).coerceAtLeast(1e-6)
-        val spreadPts = ((tick.ask - tick.bid).coerceAtLeast(0.0)) / point
-        val lastPrice = tick.lastPrice.takeIf { it.isFinite() && it > 0.0 } ?: ((tick.bid + tick.ask) / 2.0)
-        val basket = HedgeBotEngine.buildActiveBasket(cfg, openPositions, spreadPts, lastPrice)
+        val spreadPts = ((ask - bid).coerceAtLeast(0.0)) / point
+        val lastPrice = brokerQuote?.lastPrice?.takeIf { it.isFinite() && it > 0.0 }
+            ?: tick.lastPrice.takeIf { it.isFinite() && it > 0.0 }
+            ?: ((bid + ask) / 2.0)
+        val basket = HedgeBotEngine.buildActiveBasket(
+            config = cfg,
+            openPositions = openPositions,
+            currentSpreadPoints = spreadPts,
+            referencePrice = lastPrice,
+            bid = bid,
+            ask = ask
+        )
         val status = HedgeBotEngine.resolveStatus(cfg, basket)
         _state.update {
             it.copy(
@@ -201,7 +221,7 @@ class HedgeBotCoordinator(
         if (basket == null || !cfg.isEnabled || status == HedgeBotStatus.PAUSED) return
 
         val now = System.currentTimeMillis()
-        val decision = HedgeBotEngine.evaluateBasketAction(cfg, basket, tick.bid, tick.ask, now)
+        val decision = HedgeBotEngine.evaluateBasketAction(cfg, basket, bid, ask, now)
         when (decision) {
             is HedgeBasketDecision.CloseBasket -> {
                 executeCloseBasket(
@@ -566,6 +586,19 @@ class HedgeBotCoordinator(
         )
         orchestrator.refreshAccountSnapshot()
 
+        if (closedCount <= 0) {
+            logAuditEvent(
+                title = "Basket Close Synced ($basketId)",
+                detail = "No open legs were closed by Exness ($reasonText). Synced open positions with broker.",
+                alertType = "WARNING"
+            )
+            _state.update {
+                it.copy(lastEventMessage = "Close By settled 0 legs — verify Exness connection or refresh.")
+            }
+            recomputeRuntimeSnapshot()
+            return 0 to 0.0
+        }
+
         val closedMs = System.currentTimeMillis()
         val netFinal = round((totalPnl + if (_state.value.config.includeSwapsAndCommissions) totalSwap + totalComm else 0.0) * 100.0) / 100.0
         repository.saveHedgeBasket(
@@ -621,10 +654,30 @@ class HedgeBotCoordinator(
 
     private suspend fun recomputeRuntimeSnapshot() {
         val cfg = _state.value.config
-        val openPositions = repository.getOpenBrokerPositionsSnapshot()
+        val liveMarks = orchestrator.liveMarksById.value
+        val openPositions = repository.getOpenBrokerPositionsSnapshot().map { pos ->
+            val mark = liveMarks[pos.id]
+            if (mark != null) {
+                pos.copy(
+                    currentPrice = mark.currentPrice,
+                    floatingPnlUsd = mark.floatingPnlUsd,
+                    updatedAtEpochMs = maxOf(pos.updatedAtEpochMs, mark.updatedAtEpochMs)
+                )
+            } else {
+                pos
+            }
+        }
         cachedOpenPositions = openPositions
-        val spreadPts = resolveCurrentSpreadPoints(cfg.symbol)
-        val basket = HedgeBotEngine.buildActiveBasket(cfg, openPositions, spreadPts)
+        val quote = orchestrator.brokerEngine.getLiveQuote(cfg.symbol)
+        val spreadPts = quote?.spreadPoints ?: 0.0
+        val basket = HedgeBotEngine.buildActiveBasket(
+            config = cfg,
+            openPositions = openPositions,
+            currentSpreadPoints = spreadPts,
+            referencePrice = quote?.lastPrice,
+            bid = quote?.bid,
+            ask = quote?.ask
+        )
         _state.update {
             it.copy(
                 activeBasket = basket,

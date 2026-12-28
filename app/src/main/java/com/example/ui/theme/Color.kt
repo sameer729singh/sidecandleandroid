@@ -40,47 +40,77 @@ val InkPrimary = Color(0xFF0F172A)
 val InkSecondary = Color(0xFF475569)
 val InkMuted = Color(0xFF94A3B8)
 
-// V3.0 Borderless Dark Mode Palette (Settings > Appearance)
-val ObsidianBackground = Color(0xFF0B0E14)
-val ObsidianAtmosphereTop = Color(0xFF0F141D)
-val SurfaceContainerLowest = Color(0xFF070A0F)
-val SurfaceContainerLow = Color(0xFF10151E)
-val TerminalSurface = Color(0xFF141923) // borderless card surface
-val TerminalSurfaceElevated = Color(0xFF1D2432) // soft tonal surface
-val TerminalSurfaceHighest = Color(0xFF252D3D)
-val TerminalOutline = Color(0xFF334155)
-val TerminalOutlineSubtle = Color(0x0FFFFFFF) // rgba(255,255,255,0.06)
+// V4 Dark Material 3 Design System Tokens (Default)
+val ObsidianBackground = Color(0xFF10131A) // dark-surface / dark-background
+val ObsidianAtmosphereTop = Color(0xFF10131A)
+val SurfaceContainerLowest = Color(0xFF0B0E15)
+val SurfaceContainerLow = Color(0xFF191B23) // primary cards
+val TerminalSurface = Color(0xFF1D2027) // nested cards / nav bar
+val TerminalSurfaceElevated = Color(0xFF272A31) // buttons / active tabs
+val TerminalSurfaceHighest = Color(0xFF32353C) // switch tracks / muted badges
+val TerminalOutline = Color(0xFF8C909F) // dark-outline
+val TerminalOutlineSubtle = Color(0x40424754) // dark-outline-variant @ 25%
+val DarkOutlineVariant = Color(0xFF424754)
+
+// Exact semantic tokens from design spec
+val ProfitGreen = Color(0xFF34D399)
+val OnProfitGreen = Color(0xFF003824)
+val ProfitContainerDark = Color(0xFF064E3B)
+val OnProfitContainerDark = Color(0xFFA7F3D0)
+
+val LossRed = Color(0xFFF87171)
+val OnLossRed = Color(0xFF450A0A)
+val LossContainerDark = Color(0xFF7F1D1D)
+val OnLossContainerDark = Color(0xFFFECACA)
+
+val HedgeAmber = Color(0xFFFBBF24)
+val OnHedgeAmber = Color(0xFF451A03)
+val HedgeContainerDark = Color(0xFF422006)
+val OnHedgeContainerDark = Color(0xFFFDE68A)
+
+val DarkPrimaryBlue = Color(0xFFADC6FF)
+val DarkOnPrimaryBlue = Color(0xFF002E6A)
+val DarkPrimaryContainerBlue = Color(0xFF4D8EFF)
+val DarkOnPrimaryContainerBlue = Color(0xFF001C46)
+val DarkSecondaryBlue = Color(0xFFB1C6F9)
+val DarkOnSecondaryBlue = Color(0xFF182F59)
+val DarkSecondaryContainerBlue = Color(0xFF304671)
+val DarkOnSecondaryContainerBlue = Color(0xFF9FB5E7)
+val DarkTertiaryPeach = Color(0xFFFFB786)
+val DarkOnTertiaryPeach = Color(0xFF502400)
+val DarkTertiaryContainerPeach = Color(0xFFDF7412)
+val DarkOnTertiaryContainerPeach = Color(0xFF351600)
 
 // Backwards-compatible semantic tokens (used across legacy screens)
-val DarkPrimary = Color(0xFF059669)
-val DarkOnPrimary = Color(0xFFFFFFFF)
-val BullishEmerald = Color(0xFF059669)
-val BullishEmeraldContainer = Color(0x1F059669)
-val OnBullishEmerald = Color(0xFFFFFFFF)
+val DarkPrimary = DarkPrimaryBlue
+val DarkOnPrimary = DarkOnPrimaryBlue
+val BullishEmerald = ProfitGreen
+val BullishEmeraldContainer = ProfitContainerDark
+val OnBullishEmerald = OnProfitGreen
 
-val BearishCrimson = Color(0xFFE11D48)
-val BearishCrimsonContainer = Color(0x1FE11D48)
-val OnBearishCrimson = Color(0xFFFFFFFF)
-val DarkError = Color(0xFFFB7185)
-val DarkOnError = Color(0xFF4C0519)
-val DarkErrorContainer = Color(0xFF4C0519)
-val DarkOnErrorContainer = Color(0xFFFFE4E6)
+val BearishCrimson = LossRed
+val BearishCrimsonContainer = LossContainerDark
+val OnBearishCrimson = OnLossRed
+val DarkError = Color(0xFFFFB4AB)
+val DarkOnError = Color(0xFF690005)
+val DarkErrorContainer = Color(0xFF93000A)
+val DarkOnErrorContainer = Color(0xFFFFDAD6)
 
-val GoldAmber = Color(0xFFD97706)
-val DarkTertiary = Color(0xFFD97706)
-val GoldAmberContainer = Color(0x1FD97706)
-val OnGoldAmber = Color(0xFF451A03)
+val GoldAmber = HedgeAmber
+val DarkTertiary = DarkTertiaryPeach
+val GoldAmberContainer = HedgeContainerDark
+val OnGoldAmber = OnHedgeAmber
 
-val DiagnosticCyan = Color(0xFF2563EB)
-val DarkOnSecondary = Color(0xFFFFFFFF)
-val DiagnosticCyanContainer = Color(0x1A2563EB)
+val DiagnosticCyan = DarkPrimaryBlue
+val DarkOnSecondary = DarkOnSecondaryBlue
+val DiagnosticCyanContainer = DarkSecondaryContainerBlue
 
-val TextPrimary = Color(0xFFF3F6FB)
-val TextSecondary = Color(0xFF94A0B4)
-val TextMuted = Color(0xFF647084)
-val InverseSurface = Color(0xFF0F172A)
-val InverseOnSurface = Color(0xFFFFFFFF)
-val InversePrimary = Color(0xFF60A5FA)
+val TextPrimary = Color(0xFFE1E2EC)
+val TextSecondary = Color(0xFFC2C6D6)
+val TextMuted = Color(0xFF8C909F)
+val InverseSurface = Color(0xFFE1E2EC)
+val InverseOnSurface = Color(0xFF2E3038)
+val InversePrimary = Color(0xFF005AC2)
 
 @Immutable
 data class SideCandlePalette(
@@ -152,32 +182,32 @@ val LightSideCandlePalette = SideCandlePalette(
 val DarkSideCandlePalette = SideCandlePalette(
     isDark = true,
     background = ObsidianBackground,
-    cardSurface = TerminalSurface,
-    inputSurface = TerminalSurfaceElevated,
-    subtleSurface = SurfaceContainerLow,
-    hairline = TerminalOutlineSubtle,
-    heroNavyStart = Color(0xFF141923),
-    heroNavyEnd = Color(0xFF1E293B),
-    heroInkPrimary = Color(0xFFF3F6FB),
-    heroInkSecondary = Color(0xFF94A0B4),
-    royalBlue = Color(0xFF3B82F6),
-    royalBlueSoft = Color(0x263B82F6),
-    softPurple = Color(0xFF818CF8),
-    softPurpleSoft = Color(0x26818CF8),
-    emerald = Color(0xFF10B981),
-    emeraldSoft = Color(0x2410B981),
-    amber = Color(0xFFF59E0B),
-    amberSoft = Color(0x24F59E0B),
-    coral = Color(0xFFF43F5E),
-    coralSoft = Color(0x24F43F5E),
-    paperBlue = Color(0xFF38BDF8),
-    paperBlueSoft = Color(0x2438BDF8),
-    textPrimary = TextPrimary,
-    textSecondary = TextSecondary,
-    textMuted = TextMuted,
+    cardSurface = SurfaceContainerLow, // #191B23
+    inputSurface = TerminalSurfaceElevated, // #272A31
+    subtleSurface = TerminalSurface, // #1D2027
+    hairline = TerminalOutlineSubtle, // #424754 @ 25%
+    heroNavyStart = TerminalSurface, // #1D2027
+    heroNavyEnd = Color(0xFF232732),
+    heroInkPrimary = TextPrimary,
+    heroInkSecondary = TextSecondary,
+    royalBlue = DarkPrimaryBlue, // #ADC6FF
+    royalBlueSoft = DarkSecondaryContainerBlue, // #304671
+    softPurple = DarkSecondaryBlue, // #B1C6F9
+    softPurpleSoft = DarkSecondaryContainerBlue, // #304671
+    emerald = ProfitGreen, // #34D399
+    emeraldSoft = ProfitContainerDark, // #064E3B
+    amber = HedgeAmber, // #FBBF24
+    amberSoft = HedgeContainerDark, // #422006
+    coral = LossRed, // #F87171
+    coralSoft = LossContainerDark, // #7F1D1D
+    paperBlue = DarkPrimaryContainerBlue, // #4D8EFF
+    paperBlueSoft = DarkSecondaryContainerBlue, // #304671
+    textPrimary = TextPrimary, // #E1E2EC
+    textSecondary = TextSecondary, // #C2C6D6
+    textMuted = TextMuted, // #8C909F
     cardShadowColor = Color(0x55000000),
-    shimmerBase = Color(0xFF141923),
-    shimmerHighlight = Color(0xFF1D2432),
-    chartGrid = Color(0x14FFFFFF),
-    navBarSurface = Color(0xDE141923) // rgba(20,25,35,0.87) frosted glass
+    shimmerBase = SurfaceContainerLow,
+    shimmerHighlight = TerminalSurfaceElevated,
+    chartGrid = Color(0x59424754),
+    navBarSurface = TerminalSurface // #1D2027
 )

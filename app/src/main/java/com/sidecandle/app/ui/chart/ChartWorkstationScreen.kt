@@ -637,14 +637,21 @@ fun ChartWorkstationScreen(
             // 4. Open Positions on This Symbol (only shown when active)
             if (symbolPositions.isNotEmpty()) {
                 item(key = "chart_active_positions_card") {
-                    TerminalCard(borderColor = DiagnosticCyan.copy(alpha = 0.45f)) {
+                    TerminalCard(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        borderColor = Color(0x40424754)
+                    ) {
                         Text(
                             text = "Open ${market.symbol} Trades (${symbolPositions.size})",
-                            style = MaterialTheme.typography.titleSmall,
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+                            fontWeight = FontWeight.SemiBold,
                             color = DiagnosticCyan
                         )
-                        symbolPositions.forEach { pos ->
+                        symbolPositions.forEachIndexed { idx, pos ->
                             val isBuy = pos.direction.equals("BUY", ignoreCase = true)
+                            if (idx > 0) {
+                                HorizontalDivider(color = Color(0x40424754))
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -655,8 +662,8 @@ fun ChartWorkstationScreen(
                                         text = "${pos.direction} ${String.format(Locale.US, "%.2f", pos.lotSize)} @ ${SmartAlertEngine.formatPrice(pos.entryPrice)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         fontFamily = SourceCodeProFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isBuy) DarkPrimary else BearishCrimson
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (isBuy) BullishEmerald else BearishCrimson
                                     )
                                     Text(
                                         text = "P/L ${String.format(Locale.US, "%+.2f", pos.floatingPnlUsd)} USD • SL ${pos.stopLoss?.let { SmartAlertEngine.formatPrice(it) } ?: "--"}",
@@ -666,29 +673,33 @@ fun ChartWorkstationScreen(
                                     )
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    OutlinedButton(
-                                        onClick = { chartModifyPosId = pos.id },
-                                        shape = RoundedCornerShape(10.dp),
-                                        contentPadding = PaddingValues(horizontal = 10.dp),
-                                        modifier = Modifier
-                                            .heightIn(min = 38.dp)
-                                            .testTag("chart_modify_sltp_${pos.id}")
-                                    ) {
-                                        Text("SL/TP", style = MaterialTheme.typography.labelSmall)
-                                    }
                                     Button(
-                                        onClick = { onClosePosition(pos.id) },
-                                        shape = RoundedCornerShape(10.dp),
+                                        onClick = { chartModifyPosId = pos.id },
+                                        shape = RoundedCornerShape(6.dp),
                                         colors = ButtonDefaults.buttonColors(
-                                            containerColor = BearishCrimson,
-                                            contentColor = OnBearishCrimson
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            contentColor = MaterialTheme.colorScheme.onSurface
                                         ),
                                         contentPadding = PaddingValues(horizontal = 10.dp),
                                         modifier = Modifier
-                                            .heightIn(min = 38.dp)
+                                            .heightIn(min = 34.dp)
+                                            .testTag("chart_modify_sltp_${pos.id}")
+                                    ) {
+                                        Text("SL/TP", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Button(
+                                        onClick = { onClosePosition(pos.id) },
+                                        shape = RoundedCornerShape(6.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = BearishCrimsonContainer,
+                                            contentColor = Color(0xFFFECACA)
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 10.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 34.dp)
                                             .testTag("chart_close_pos_${pos.id}")
                                     ) {
-                                        Text("Close", style = MaterialTheme.typography.labelSmall)
+                                        Text("Close", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
                                     }
                                 }
                             }

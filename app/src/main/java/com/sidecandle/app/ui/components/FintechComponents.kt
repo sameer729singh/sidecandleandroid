@@ -102,7 +102,11 @@ fun FintechCard(
             ),
         shape = shape,
         color = containerColor,
-        border = null
+        border = when {
+            borderColor != Color.Transparent -> BorderStroke(1.dp, borderColor)
+            palette.isDark -> BorderStroke(1.dp, Color(0x40424754))
+            else -> null
+        }
     ) {
         Column(
             modifier = Modifier
@@ -308,40 +312,53 @@ fun ModeStatusPill(
     onClick: (() -> Unit)? = null
 ) {
     val palette = SideCandleTheme.palette
-    val (bg, fg) = when (exnessMode) {
-        com.sidecandle.app.exnessapi.ExnessAccountMode.DEMO -> palette.emeraldSoft to palette.emerald
-        com.sidecandle.app.exnessapi.ExnessAccountMode.LIVE -> palette.royalBlue.copy(alpha = 0.16f) to palette.royalBlue
-        com.sidecandle.app.exnessapi.ExnessAccountMode.DISCONNECTED -> palette.coralSoft to palette.coral
+    val (bg, fg, dotColor) = when (exnessMode) {
+        com.sidecandle.app.exnessapi.ExnessAccountMode.DEMO -> Triple(
+            if (palette.isDark) Color(0xFF064E3B) else palette.emeraldSoft,
+            if (palette.isDark) Color(0xFFA7F3D0) else palette.emerald,
+            palette.emerald
+        )
+        com.sidecandle.app.exnessapi.ExnessAccountMode.LIVE -> Triple(
+            if (palette.isDark) Color(0xFF304671) else palette.royalBlue.copy(alpha = 0.16f),
+            if (palette.isDark) Color(0xFF9FB5E7) else palette.royalBlue,
+            palette.emerald
+        )
+        com.sidecandle.app.exnessapi.ExnessAccountMode.DISCONNECTED -> Triple(
+            palette.coralSoft,
+            if (palette.isDark) Color(0xFFFECACA) else palette.coral,
+            palette.coral
+        )
     }
     val pill = @Composable {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
         ) {
-            RadarPulseDot(color = fg, dotSize = 6.dp, active = exnessMode.isConnected)
+            RadarPulseDot(color = dotColor, dotSize = 6.dp, active = exnessMode.isConnected)
             Text(
                 text = exnessMode.badgeLabel,
-                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.5.sp),
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.4.sp),
+                fontWeight = FontWeight.SemiBold,
                 color = fg,
                 maxLines = 1
             )
         }
     }
+    val border = if (palette.isDark) null else BorderStroke(1.dp, fg.copy(alpha = 0.25f))
     if (onClick != null) {
         Surface(
             onClick = onClick,
             shape = CircleShape,
             color = bg,
-            border = BorderStroke(1.dp, fg.copy(alpha = 0.25f)),
+            border = border,
             modifier = modifier.testTag("mode_status_pill")
         ) { pill() }
     } else {
         Surface(
             shape = CircleShape,
             color = bg,
-            border = BorderStroke(1.dp, fg.copy(alpha = 0.25f)),
+            border = border,
             modifier = modifier.testTag("mode_status_pill")
         ) { pill() }
     }

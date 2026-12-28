@@ -29,8 +29,8 @@ class MainActivity : FragmentActivity() {
         val app = application as? SideCandleApplication
         setContent {
             val useDarkTheme by (app?.container?.preferences?.useDarkThemeFlow)
-                ?.collectAsStateWithLifecycle(initialValue = false)
-                ?: androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+                ?.collectAsStateWithLifecycle(initialValue = true)
+                ?: androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(true) }
 
             DisposableEffect(useDarkTheme) {
                 enableEdgeToEdge(

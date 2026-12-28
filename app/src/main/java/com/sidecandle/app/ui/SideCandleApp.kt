@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -427,7 +428,8 @@ private fun SideCandleAuthenticatedApp(
                     else -> stringResource(R.string.app_name)
                 }
 
-                Column(modifier = Modifier.background(palette.cardSurface)) {
+                val topBarBg = if (palette.isDark) palette.background else palette.cardSurface
+                Column(modifier = Modifier.background(topBarBg)) {
                     PaperModeTopStrip(
                         visible = !exnessMode.isConnected,
                         modifier = Modifier.statusBarsPadding()
@@ -439,20 +441,29 @@ private fun SideCandleAuthenticatedApp(
                     } else {
                         TopAppBar(
                             colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = palette.cardSurface,
+                                containerColor = topBarBg,
                                 titleContentColor = palette.textPrimary
                             ),
                             navigationIcon = {
                                 if (showBackOnTopBar) {
-                                    IconButton(
+                                    Surface(
                                         onClick = { navController.popBackStack() },
-                                        modifier = Modifier.testTag("subroute_back_button")
+                                        shape = CircleShape,
+                                        color = if (palette.isDark) palette.cardSurface else Color.Transparent,
+                                        border = if (palette.isDark) BorderStroke(1.dp, Color(0x40424754)) else null,
+                                        modifier = Modifier
+                                            .padding(start = 12.dp, end = 4.dp)
+                                            .size(36.dp)
+                                            .testTag("subroute_back_button")
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                            contentDescription = "Navigate back",
-                                            tint = palette.textPrimary
-                                        )
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                                contentDescription = "Navigate back",
+                                                tint = palette.textPrimary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
                                     }
                                 }
                             },
@@ -466,7 +477,8 @@ private fun SideCandleAuthenticatedApp(
                                     }
                                     Text(
                                         text = topTitle,
-                                        style = MaterialTheme.typography.titleLarge,
+                                        style = MaterialTheme.typography.headlineMedium,
+                                        fontWeight = FontWeight.Bold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         color = palette.textPrimary
@@ -484,25 +496,30 @@ private fun SideCandleAuthenticatedApp(
                                         exnessMode = exnessMode,
                                         onClick = { navController.navigate(SideCandleRoutes.SETTINGS) }
                                     )
-                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
                                     if (exnessMode.isConnected) {
                                         com.sidecandle.app.ui.tradeflow.AnimatedRollingNumber(
                                             value = balanceCompact,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = palette.textSecondary,
-                                            modifier = Modifier.padding(end = 2.dp)
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontFamily = com.example.ui.theme.SourceCodeProFontFamily,
+                                                fontWeight = FontWeight.Medium
+                                            ),
+                                            color = palette.textPrimary,
+                                            modifier = Modifier.padding(end = 6.dp)
                                         )
                                     } else {
                                         Text(
                                             text = balanceCompact,
-                                            style = MaterialTheme.typography.labelMedium,
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontFamily = com.example.ui.theme.SourceCodeProFontFamily
+                                            ),
                                             color = palette.textSecondary,
-                                            modifier = Modifier.padding(end = 2.dp)
+                                            modifier = Modifier.padding(end = 6.dp)
                                         )
                                     }
                                 }
                                 val refreshRotation = remember { Animatable(0f) }
-                                IconButton(
+                                Surface(
                                     onClick = {
                                         scope.launch {
                                             refreshRotation.snapTo(0f)
@@ -517,25 +534,33 @@ private fun SideCandleAuthenticatedApp(
                                             exnessTradingRepository.refreshAll()
                                         }
                                     },
+                                    shape = CircleShape,
+                                    color = if (palette.isDark) palette.cardSurface else Color.Transparent,
+                                    border = if (palette.isDark) BorderStroke(1.dp, Color(0x40424754)) else null,
                                     modifier = Modifier
-                                        .padding(end = 2.dp)
+                                        .padding(end = 12.dp)
+                                        .size(36.dp)
                                         .testTag("refresh_environment_button")
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Refresh,
-                                        contentDescription = stringResource(R.string.action_refresh_status),
-                                        tint = palette.textSecondary,
-                                        modifier = Modifier
-                                            .size(21.dp)
-                                            .graphicsLayer { rotationZ = refreshRotation.value }
-                                    )
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Refresh,
+                                            contentDescription = stringResource(R.string.action_refresh_status),
+                                            tint = palette.textSecondary,
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .graphicsLayer { rotationZ = refreshRotation.value }
+                                        )
+                                    }
                                 }
                             }
                         )
-                        HorizontalDivider(
-                            color = if (exnessMode.isConnected) palette.hairline else palette.coral.copy(alpha = 0.65f),
-                            thickness = if (exnessMode.isConnected) 1.dp else 1.5.dp
-                        )
+                        if (!palette.isDark || !exnessMode.isConnected) {
+                            HorizontalDivider(
+                                color = if (exnessMode.isConnected) palette.hairline else palette.coral.copy(alpha = 0.65f),
+                                thickness = if (exnessMode.isConnected) 1.dp else 1.5.dp
+                            )
+                        }
                     }
                 }
             }

@@ -359,7 +359,7 @@ class SideCandlePreferencesRepository(private val context: Context) {
     }
 
     val useDarkThemeFlow: Flow<Boolean> = context.sideCandleDataStore.data.map { prefs ->
-        prefs[KEY_USE_DARK_THEME] ?: false
+        prefs[KEY_USE_DARK_THEME] ?: true
     }
 
     suspend fun setUseDarkTheme(enabled: Boolean) {

@@ -179,38 +179,29 @@ fun FloatingPillBottomBar(
     badgeCounts: Map<String, Int> = emptyMap()
 ) {
     val palette = SideCandleTheme.palette
-    val activeAccent = if (palette.isDark) Color(0xFF60A5FA) else palette.royalBlue
-    val activePillBg = if (palette.isDark) palette.royalBlue.copy(alpha = 0.22f) else palette.royalBlue.copy(alpha = 0.11f)
-    val inactiveTint = palette.textMuted
+    val activeAccent = if (palette.isDark) Color(0xFF9FB5E7) else palette.royalBlue
+    val activePillBg = if (palette.isDark) Color(0xFF304671) else palette.royalBlue.copy(alpha = 0.11f)
+    val inactiveTint = if (palette.isDark) Color(0xFFC2C6D6) else palette.textMuted
     val dockShape = CircleShape
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+            .padding(start = 20.dp, end = 20.dp, bottom = 14.dp)
             .testTag("floating_pill_bottom_nav"),
         contentAlignment = Alignment.Center
     ) {
         Surface(
-            color = palette.navBarSurface,
+            color = if (palette.isDark) Color(0xFF1D2027) else palette.navBarSurface,
             tonalElevation = 0.dp,
-            shadowElevation = if (palette.isDark) 10.dp else 14.dp,
+            shadowElevation = if (palette.isDark) 8.dp else 14.dp,
             shape = dockShape,
-            border = if (palette.isDark) BorderStroke(0.8.dp, Color(0x1FFFFFFF)) else BorderStroke(0.8.dp, Color(0xCCFFFFFF)),
+            border = if (palette.isDark) BorderStroke(1.dp, Color(0x66424754)) else BorderStroke(0.8.dp, Color(0xCCFFFFFF)),
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 560.dp)
                 .clip(dockShape)
-                .background(
-                    Brush.verticalGradient(
-                        if (palette.isDark) {
-                            listOf(Color(0xE8171D29), Color(0xEC111621))
-                        } else {
-                            listOf(Color(0xEBFFFFFF), Color(0xE0F8FAFE))
-                        }
-                    )
-                )
         ) {
             BoxWithConstraints(
                 modifier = Modifier
@@ -300,10 +291,10 @@ fun FloatingPillBottomBar(
                                         }
                                         Surface(
                                             shape = CircleShape,
-                                            color = palette.royalBlue,
+                                            color = if (palette.isDark) Color(0xFFADC6FF) else palette.royalBlue,
                                             modifier = Modifier
                                                 .padding(start = 15.dp)
-                                                .heightIn(min = 14.dp)
+                                                .heightIn(min = 16.dp)
                                                 .graphicsLayer {
                                                     scaleX = badgeScale.value
                                                     scaleY = badgeScale.value
@@ -312,12 +303,12 @@ fun FloatingPillBottomBar(
                                             Text(
                                                 text = if (badgeCount > 99) "99+" else badgeCount.toString(),
                                                 style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontSize = 8.5.sp,
-                                                    lineHeight = 10.sp
+                                                    fontSize = 9.5.sp,
+                                                    lineHeight = 11.sp
                                                 ).tabular(),
                                                 fontWeight = FontWeight.Bold,
-                                                color = Color.White,
-                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                color = if (palette.isDark) Color(0xFF002E6A) else Color.White,
+                                                modifier = Modifier.padding(horizontal = 4.5.dp, vertical = 1.dp)
                                             )
                                         }
                                     }
@@ -368,10 +359,13 @@ fun TerminalCard(
                     Modifier
                 }
             ),
-        colors = CardDefaults.cardColors(containerColor = containerColor),
-        border = null,
         shape = shape,
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        colors = CardDefaults.cardColors(containerColor = containerColor),
+        border = when {
+            borderColor != Color.Transparent -> BorderStroke(1.dp, borderColor)
+            palette.isDark -> BorderStroke(1.dp, Color(0x40424754))
+            else -> null
+        }
     ) {
         Column(
             modifier = Modifier

@@ -2,6 +2,7 @@ package com.sidecandle.app.ui.strategies
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -19,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -31,6 +33,7 @@ import androidx.compose.material.icons.filled.TrendingDown
 import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -126,36 +129,52 @@ fun StrategiesScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item(key = "strategies_hub_segments") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, Color(0x40424754)),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                StrategiesHubSegment.entries.forEach { seg ->
-                    val selected = selectedSegment == seg
-                    val badgeCount = when (seg) {
-                        StrategiesHubSegment.MY_CODE -> if (customStrategies.isNotEmpty()) " (${customStrategies.size})" else ""
-                        StrategiesHubSegment.TEMPLATES -> " (${CustomStrategyTemplates.ALL.size})"
-                        StrategiesHubSegment.RULE_BOTS -> " (${strategies.size})"
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    StrategiesHubSegment.entries.forEach { seg ->
+                        val selected = selectedSegment == seg
+                        val badgeCount = when (seg) {
+                            StrategiesHubSegment.MY_CODE -> if (customStrategies.isNotEmpty()) " (${customStrategies.size})" else ""
+                            StrategiesHubSegment.TEMPLATES -> " (${CustomStrategyTemplates.ALL.size})"
+                            StrategiesHubSegment.RULE_BOTS -> " (${strategies.size})"
+                        }
+                        Surface(
+                            onClick = { selectedSegment = seg },
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (selected) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 38.dp)
+                                .testTag("strategies_segment_${seg.name.lowercase()}")
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) {
+                                Text(
+                                    text = "${seg.label}$badgeCount",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
-                    FilterChip(
-                        selected = selected,
-                        onClick = { selectedSegment = seg },
-                        label = { Text("${seg.label}$badgeCount", maxLines = 1) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = BullishEmeraldContainer,
-                            selectedLabelColor = BullishEmerald
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("strategies_segment_${seg.name.lowercase()}")
-                    )
                 }
             }
         }
 
         if (selectedSegment == StrategiesHubSegment.MY_CODE) {
             item(key = "etb_featured_bot_card") {
-                TerminalCard(borderColor = BullishEmerald.copy(alpha = 0.45f)) {
+                TerminalCard(borderColor = Color(0x40424754)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -166,12 +185,12 @@ fun StrategiesScreen(
                                 Text(
                                     text = "200 EMA Trendline Breakout",
                                     style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.SemiBold
                                 )
                                 StatusBadge(
                                     label = "15M SYSTEM",
                                     containerColor = BullishEmeraldContainer,
-                                    contentColor = BullishEmerald
+                                    contentColor = Color(0xFFA7F3D0)
                                 )
                             }
                             Text(
@@ -182,12 +201,16 @@ fun StrategiesScreen(
                         }
                         Button(
                             onClick = onOpenEmaTrendlineBot,
-                            shape = CircleShape,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF304671),
+                                contentColor = Color(0xFF9FB5E7)
+                            ),
                             modifier = Modifier
-                                .heightIn(min = 48.dp)
+                                .heightIn(min = 42.dp)
                                 .testTag("strategies_open_etb_button")
                         ) {
-                            Text("Open")
+                            Text("Open", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }

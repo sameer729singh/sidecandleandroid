@@ -81,6 +81,7 @@ import com.example.ui.theme.BullishEmeraldContainer
 import com.example.ui.theme.DiagnosticCyan
 import com.example.ui.theme.GoldAmber
 import com.example.ui.theme.OnBullishEmerald
+import com.example.ui.theme.SideCandleTheme
 import com.sidecandle.app.domain.RiskSettings
 import com.sidecandle.app.ui.SideCandleUiState
 import com.sidecandle.app.ui.components.AnimatedCheckmarkIcon
@@ -119,7 +120,7 @@ fun SettingsScreen(
     onSyncCloudNow: () -> Unit = {},
     onSignOut: () -> Unit = {},
     onToggleBiometricAppLock: (Boolean) -> Unit = {},
-    useDarkTheme: Boolean = false,
+    useDarkTheme: Boolean = true,
     onToggleDarkTheme: (Boolean) -> Unit = {},
     newsFilterEnabled: Boolean = true,
     newsFilterBufferMinutes: Int = 15,
@@ -269,18 +270,19 @@ fun SettingsScreen(
                     Surface(
                         onClick = { if (!isCloudSyncing) onSyncCloudNow() },
                         interactionSource = syncInteraction,
-                        shape = CircleShape,
-                        color = BullishEmeraldContainer.copy(alpha = 0.55f),
-                        border = BorderStroke(0.9.dp, BullishEmerald.copy(alpha = 0.45f)),
+                        shape = RoundedCornerShape(12.dp),
+                        color = BullishEmeraldContainer,
+                        border = null,
                         modifier = Modifier
-                            .heightIn(min = 48.dp)
+                            .weight(1f)
+                            .heightIn(min = 44.dp)
                             .tactilePressScale(syncInteraction, targetScale = 0.95f)
                             .testTag("settings_cloud_sync_now_button")
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                         ) {
                             AnimatedContent(
                                 targetState = showSyncDone,
@@ -292,7 +294,7 @@ fun SettingsScreen(
                             ) { done ->
                                 if (done) {
                                     AnimatedCheckmarkIcon(
-                                        color = BullishEmerald,
+                                        color = Color(0xFFA7F3D0),
                                         modifier = Modifier.size(16.dp),
                                         strokeWidth = 2.2.dp,
                                         animationKey = "sync_done"
@@ -301,7 +303,7 @@ fun SettingsScreen(
                                     Icon(
                                         Icons.Filled.CloudSync,
                                         contentDescription = null,
-                                        tint = BullishEmerald,
+                                        tint = Color(0xFFA7F3D0),
                                         modifier = Modifier
                                             .size(16.dp)
                                             .graphicsLayer {
@@ -318,26 +320,27 @@ fun SettingsScreen(
                                 },
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
-                                color = BullishEmerald
+                                color = Color(0xFFA7F3D0)
                             )
                         }
                     }
                     Surface(
                         onClick = onSignOut,
-                        shape = CircleShape,
-                        color = BearishCrimsonContainer.copy(alpha = 0.55f),
-                        border = BorderStroke(0.9.dp, BearishCrimson.copy(alpha = 0.45f)),
+                        shape = RoundedCornerShape(12.dp),
+                        color = BearishCrimsonContainer,
+                        border = null,
                         modifier = Modifier
-                            .heightIn(min = 48.dp)
+                            .weight(1f)
+                            .heightIn(min = 44.dp)
                             .testTag("settings_sign_out_button")
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = BearishCrimson, modifier = Modifier.size(16.dp))
-                            Text("Sign Out", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = BearishCrimson)
+                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = Color(0xFFFECACA), modifier = Modifier.size(16.dp))
+                            Text("Sign Out", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = Color(0xFFFECACA))
                         }
                     }
                 }
@@ -435,6 +438,12 @@ fun SettingsScreen(
                     Switch(
                         checked = newsFilterEnabled,
                         onCheckedChange = onToggleNewsFilter,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = if (palette.isDark) OnBullishEmerald else Color.White,
+                            checkedTrackColor = BullishEmerald,
+                            uncheckedThumbColor = if (palette.isDark) Color(0xFFC2C6D6) else Color.White,
+                            uncheckedTrackColor = if (palette.isDark) Color(0xFF32353C) else palette.hairline
+                        ),
                         modifier = Modifier.testTag("settings_news_filter_switch")
                     )
                 }
@@ -458,7 +467,11 @@ fun SettingsScreen(
                                         text = "±${mins}m",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (selected) Color.White else palette.textSecondary
+                                        color = if (selected) {
+                                            if (palette.isDark) Color(0xFF002E6A) else Color.White
+                                        } else {
+                                            palette.textSecondary
+                                        }
                                     )
                                 }
                             }
@@ -580,12 +593,15 @@ fun SettingsScreen(
                             )
                         }
                         Spacer(modifier = Modifier.width(8.dp))
+                        val voicePalette = SideCandleTheme.palette
                         Switch(
                             checked = state.alertPreferences.voiceEnabled,
                             onCheckedChange = onToggleVoiceAlerts,
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = BullishEmerald
+                                checkedThumbColor = if (voicePalette.isDark) OnBullishEmerald else Color.White,
+                                checkedTrackColor = BullishEmerald,
+                                uncheckedThumbColor = if (voicePalette.isDark) Color(0xFFC2C6D6) else Color.White,
+                                uncheckedTrackColor = if (voicePalette.isDark) Color(0xFF32353C) else voicePalette.hairline
                             ),
                             modifier = Modifier.testTag("settings_voice_alerts_switch")
                         )
@@ -643,12 +659,15 @@ fun SettingsScreen(
                         }
                     }
                     Spacer(modifier = Modifier.width(8.dp))
+                    val bioPalette = SideCandleTheme.palette
                     Switch(
                         checked = state.securityPreferences.biometricAppLockEnabled,
                         onCheckedChange = onToggleBiometricAppLock,
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = BullishEmerald
+                            checkedThumbColor = if (bioPalette.isDark) OnBullishEmerald else Color.White,
+                            checkedTrackColor = BullishEmerald,
+                            uncheckedThumbColor = if (bioPalette.isDark) Color(0xFFC2C6D6) else Color.White,
+                            uncheckedTrackColor = if (bioPalette.isDark) Color(0xFF32353C) else bioPalette.hairline
                         ),
                         modifier = Modifier.testTag("settings_biometric_app_lock_switch")
                     )

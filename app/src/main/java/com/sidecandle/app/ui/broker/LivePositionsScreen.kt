@@ -260,10 +260,10 @@ fun LivePositionsScreen(
                 ) {
                     Button(
                         onClick = onOpenManualTrade,
-                        shape = CircleShape,
+                        shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.heroNavyStart,
-                            contentColor = Color.White
+                            containerColor = if (palette.isDark) Color(0xFFADC6FF) else palette.heroNavyStart,
+                            contentColor = if (palette.isDark) Color(0xFF002E6A) else Color.White
                         ),
                         modifier = Modifier
                             .weight(1f)
@@ -284,16 +284,12 @@ fun LivePositionsScreen(
                         enabled = openPositions.isNotEmpty(),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = BearishCrimsonContainer,
-                            contentColor = BearishCrimson,
+                            containerColor = if (palette.isDark) Color(0xFF7F1D1D) else BearishCrimsonContainer,
+                            contentColor = if (palette.isDark) Color(0xFFFECACA) else BearishCrimson,
                             disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                         ),
-                        border = if (openPositions.isNotEmpty()) {
-                            BorderStroke(0.9.dp, BearishCrimson.copy(alpha = 0.55f))
-                        } else {
-                            null
-                        },
+                        border = null,
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -381,122 +377,94 @@ fun LivePositionsScreen(
             } else {
                 visibleBaskets.forEach { (bId, legs) ->
                     item(key = "basket_card_$bId") {
-                        val netPnl = legs.sumOf { it.floatingPnlUsd + it.swapUsd + it.commissionUsd }
                         val manualCountInBasket = legs.count { it.origin.equals("MANUAL", ignoreCase = true) || it.magicNumber == 0 }
                         val botCountInBasket = legs.size - manualCountInBasket
                         val buyLots = legs.filter { it.direction.equals("BUY", ignoreCase = true) }.sumOf { it.lotSize }
                         val sellLots = legs.filter { it.direction.equals("SELL", ignoreCase = true) }.sumOf { it.lotSize }
                         val isHedged = buyLots > 0.0 && sellLots > 0.0
                         val netExp = kotlin.math.abs(buyLots - sellLots)
-                        val pnlCol = if (netPnl >= 0.0) palette.emerald else palette.coral
-                        val basketSpark = remember(legs) {
-                            val total = legs.sumOf { it.floatingPnlUsd }
-                            listOf(0.0, total * 0.3, total * 0.1, total * 0.65, total)
-                        }
 
                         FintechCard(
                             cornerRadius = 24.dp,
                             containerColor = palette.cardSurface,
+                            borderColor = if (palette.isDark) Color(0x4D424754) else Color.Transparent,
                             contentPadding = 0.dp,
                             modifier = Modifier.testTag("hedged_basket_card_$bId")
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(IntrinsicSize.Min)
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
-                                // V3.0 slim 3dp Amber left accent bar (zero full card outline)
-                                Box(
-                                    modifier = Modifier
-                                        .width(3.5.dp)
-                                        .fillMaxHeight()
-                                        .background(if (isHedged) palette.amber else palette.emerald)
-                                )
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Shield,
-                                                    contentDescription = "Hedged pair",
-                                                    tint = if (isHedged) palette.amber else palette.emerald,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Text(
-                                                    text = "${legs.firstOrNull()?.symbol ?: bId} · ${legs.size} Legs",
-                                                    style = MaterialTheme.typography.titleSmall.tabular(),
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = palette.textPrimary
-                                                )
-                                            }
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Shield,
+                                                contentDescription = "Hedged pair",
+                                                tint = if (isHedged) palette.amber else palette.emerald,
+                                                modifier = Modifier.size(18.dp)
+                                            )
                                             Text(
-                                                text = "$manualCountInBasket You + $botCountInBasket Bot · Net ${String.format(Locale.US, "%.2f", netExp)} lot",
-                                                style = MaterialTheme.typography.labelSmall.tabular(),
-                                                color = palette.textSecondary
+                                                text = "${legs.firstOrNull()?.symbol ?: bId} · ${legs.size} Legs",
+                                                style = MaterialTheme.typography.titleMedium.tabular(),
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = palette.textPrimary
                                             )
                                         }
-                                        MiniSparkline(
-                                            values = basketSpark,
-                                            lineColor = pnlCol,
-                                            modifier = Modifier
-                                                .width(50.dp)
-                                                .height(22.dp)
-                                                .padding(horizontal = 4.dp)
-                                        )
                                         Text(
-                                            text = "${if (netPnl >= 0) "+" else ""}$${String.format(Locale.US, "%.2f", netPnl)}",
-                                            style = MaterialTheme.typography.titleMedium.tabular(),
-                                            fontWeight = FontWeight.Bold,
-                                            color = pnlCol
+                                            text = "$manualCountInBasket You + $botCountInBasket Bot · Net ${String.format(Locale.US, "%.2f", netExp)} lot",
+                                            style = MaterialTheme.typography.bodySmall.tabular(),
+                                            color = palette.textSecondary
                                         )
                                     }
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Button(
-                                            onClick = { onCloseHedgeBasketPair(bId) },
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = palette.inputSurface,
-                                                contentColor = palette.textPrimary
-                                            ),
-                                            shape = CircleShape,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("close_pair_button_$bId")
-                                ) {
-                                    Text("Close Pair (Safe)", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    LiveBasketPnlHeader(
+                                        legs = legs,
+                                        liveMarksFlow = liveMarksFlow
+                                    )
                                 }
-                                        OutlinedButton(
-                                            onClick = onEditHedgeRules,
-                                            border = null,
-                                            colors = ButtonDefaults.outlinedButtonColors(
-                                                containerColor = palette.royalBlueSoft,
-                                                contentColor = palette.royalBlue
-                                            ),
-                                            shape = CircleShape,
-                                            modifier = Modifier
-                                                .weight(0.75f)
-                                                .heightIn(min = 48.dp)
-                                                .testTag("edit_hedge_rules_button_$bId")
-                                        ) {
-                                            Text("Edit Rules", color = palette.royalBlue, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                        }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = { onCloseHedgeBasketPair(bId) },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = palette.inputSurface,
+                                            contentColor = palette.textPrimary
+                                        ),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 44.dp)
+                                            .testTag("close_pair_button_$bId")
+                                    ) {
+                                        Text("Close Pair (Safe)", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
+                                    Button(
+                                        onClick = onEditHedgeRules,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (palette.isDark) Color(0xFF304671) else palette.royalBlueSoft,
+                                            contentColor = if (palette.isDark) Color(0xFF9FB5E7) else palette.royalBlue
+                                        ),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(0.85f)
+                                            .heightIn(min = 44.dp)
+                                            .testTag("edit_hedge_rules_button_$bId")
+                                    ) {
+                                        Text("Edit Rules", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    }
+                                }
 
                                     legs.sortedBy { it.openedAtEpochMs }.forEach { leg ->
                                         val isLegHedged = legs.size > 1 && isHedged
@@ -519,7 +487,6 @@ fun LivePositionsScreen(
                                             pendingClosingIdsFlow = pendingClosingIdsFlow
                                         )
                                     }
-                                }
                             }
                         }
                     }
@@ -672,10 +639,21 @@ fun LivePositionsScreen(
     }
 
     if (showCloseAllConfirm) {
-        val profitablePositions = openPositions.filter { it.floatingPnlUsd > 0.0 }
-        val losingPositions = openPositions.filter { it.floatingPnlUsd < 0.0 }
-        val profitableSum = profitablePositions.sumOf { it.floatingPnlUsd }
-        val losingSum = losingPositions.sumOf { it.floatingPnlUsd }
+        val liveMarks = liveMarksFlow?.collectAsStateWithLifecycle()?.value.orEmpty()
+        val liveOverlay = liveEquityFlow?.collectAsStateWithLifecycle()?.value
+        val livePnlOf: (BrokerPositionEntity) -> Double = { pos ->
+            liveMarks[pos.id]?.floatingPnlUsd ?: pos.floatingPnlUsd
+        }
+        val dialogTotalFloating = liveOverlay?.floatingPnlUsd ?: openPositions.sumOf(livePnlOf)
+        val dialogFloatingColor = when {
+            dialogTotalFloating > 0.0 -> BullishEmerald
+            dialogTotalFloating < 0.0 -> BearishCrimson
+            else -> MaterialTheme.colorScheme.onSurface
+        }
+        val profitablePositions = openPositions.filter { livePnlOf(it) > 0.0 }
+        val losingPositions = openPositions.filter { livePnlOf(it) < 0.0 }
+        val profitableSum = profitablePositions.sumOf(livePnlOf)
+        val losingSum = losingPositions.sumOf(livePnlOf)
 
         AlertDialog(
             onDismissRequest = { showCloseAllConfirm = false },
@@ -712,11 +690,11 @@ fun LivePositionsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = String.format(Locale.US, "%+,.2f USD", totalFloating),
+                                text = String.format(Locale.US, "%+,.2f USD", dialogTotalFloating),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontFamily = SourceCodeProFontFamily,
                                 fontWeight = FontWeight.Bold,
-                                color = floatingColor
+                                color = dialogFloatingColor
                             )
                         }
                     }
@@ -877,6 +855,53 @@ private fun LivePositionsHeroMetrics(
 }
 
 @Composable
+private fun LiveBasketPnlHeader(
+    legs: List<BrokerPositionEntity>,
+    liveMarksFlow: StateFlow<Map<Long, LivePositionMark>>?
+) {
+    val palette = SideCandleTheme.palette
+    val liveMarks = liveMarksFlow?.collectAsStateWithLifecycle()?.value
+    val floatingTotal = legs.sumOf { leg ->
+        liveMarks?.get(leg.id)?.floatingPnlUsd ?: leg.floatingPnlUsd
+    }
+    val feesTotal = legs.sumOf { it.swapUsd + it.commissionUsd }
+    val netPnl = floatingTotal + feesTotal
+    val targetPnlColor = if (netPnl >= 0.0) palette.emerald else palette.coral
+    val pnlCol by animateColorAsState(
+        targetValue = targetPnlColor,
+        animationSpec = tween(MotionTokens.DURATION_STANDARD, easing = MotionTokens.EaseOutCurve),
+        label = "basket_pnl_color"
+    )
+    val basketSpark = remember(floatingTotal) {
+        listOf(0.0, floatingTotal * 0.3, floatingTotal * 0.1, floatingTotal * 0.65, floatingTotal)
+    }
+    val absPnl = kotlin.math.abs(netPnl)
+    val pnlText = if (netPnl >= 0.0) {
+        "+$${String.format(Locale.US, "%,.2f", absPnl)}"
+    } else {
+        "-$${String.format(Locale.US, "%,.2f", absPnl)}"
+    }
+
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        MiniSparkline(
+            values = basketSpark,
+            lineColor = pnlCol,
+            modifier = Modifier
+                .width(50.dp)
+                .height(22.dp)
+                .padding(horizontal = 4.dp)
+        )
+        OdometerText(
+            text = pnlText,
+            style = MaterialTheme.typography.titleMedium.tabular().copy(
+                fontWeight = FontWeight.Bold
+            ),
+            color = pnlCol
+        )
+    }
+}
+
+@Composable
 private fun LivePositionPnlLeaf(
     positionId: Long,
     fallbackPnl: Double,
@@ -970,15 +995,19 @@ fun LivePositionCard(
         DateTimeFormatter.ofPattern("MMM dd, HH:mm").withZone(ZoneId.systemDefault())
     }
 
+    val palette = SideCandleTheme.palette
     // Never hide the card before the broker confirms the close; show an instant pending state
     // and revert cleanly if Exness rejects or fails. Room removal animates the row out via animateItem().
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(
-            0.9.dp,
-            if (isPendingClose) GoldAmber.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant
-        ),
+        border = if (isPendingClose) {
+            BorderStroke(1.dp, GoldAmber.copy(alpha = 0.6f))
+        } else if (palette.isDark) {
+            null
+        } else {
+            BorderStroke(0.9.dp, MaterialTheme.colorScheme.outlineVariant)
+        },
         modifier = Modifier
             .fillMaxWidth()
             .testTag("position_card_${position.id}")
@@ -986,7 +1015,7 @@ fun LivePositionCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Header Row: Symbol + SELL/BUY Pill + lot · strategy | Live P/L
@@ -1006,7 +1035,7 @@ fun LivePositionCard(
                     Text(
                         text = position.symbol,
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1
                     )
@@ -1021,25 +1050,28 @@ fun LivePositionCard(
                         shape = CircleShape,
                         color = when {
                             isPendingClose -> GoldAmber
-                            isBuy -> BullishEmerald
-                            else -> BearishCrimson
+                            isBuy -> if (palette.isDark) Color(0xFF064E3B) else BullishEmerald
+                            else -> if (palette.isDark) Color(0xFF7F1D1D) else BearishCrimson
                         }
                     ) {
                         Text(
                             text = originLabel,
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isPendingClose) Color(0xFF0F172A) else Color.White,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            fontWeight = FontWeight.SemiBold,
+                            color = when {
+                                isPendingClose -> Color(0xFF0F172A)
+                                isBuy -> if (palette.isDark) Color(0xFFA7F3D0) else Color.White
+                                else -> if (palette.isDark) Color(0xFFFECACA) else Color.White
+                            },
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
                     Text(
-                        text = "${String.format(Locale.US, "%.2f", position.lotSize)} lot · ${position.strategyName}",
-                        style = MaterialTheme.typography.labelSmall,
+                        text = "${String.format(Locale.US, "%.2f", position.lotSize)}",
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        fontFamily = SourceCodeProFontFamily,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        maxLines = 1
                     )
                 }
 
@@ -1134,33 +1166,34 @@ fun LivePositionCard(
             // 4-Pill Single-Row Action Bar (Breakeven, Partial, SL/TP, Close)
             val alreadyAtBreakeven = position.stopLoss != null &&
                 kotlin.math.abs(position.stopLoss - position.entryPrice) <= 1e-6
-            val canBreakeven = !isPendingClose && position.floatingPnlUsd > 0.0 && !alreadyAtBreakeven
+            val liveBreakevenMark = liveMarksFlow?.collectAsStateWithLifecycle()?.value?.get(position.id)
+            val livePnlForBreakeven = liveBreakevenMark?.floatingPnlUsd ?: position.floatingPnlUsd
+            val canBreakeven = !isPendingClose && livePnlForBreakeven > 0.0 && !alreadyAtBreakeven
             val canPartial = !isPendingClose && position.lotSize >= 0.02
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                val btnShape = RoundedCornerShape(6.dp)
+                val btnBg = MaterialTheme.colorScheme.surfaceContainerHigh
                 if (onMoveToBreakeven != null) {
                     Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(
-                            0.9.dp,
-                            if (canBreakeven) BullishEmerald.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant
-                        ),
+                        shape = btnShape,
+                        color = btnBg,
+                        border = if (canBreakeven && !palette.isDark) BorderStroke(0.9.dp, BullishEmerald.copy(alpha = 0.55f)) else null,
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clip(CircleShape)
+                            .heightIn(min = 38.dp)
+                            .clip(btnShape)
                             .clickable(enabled = canBreakeven, onClick = onMoveToBreakeven)
                             .testTag("position_breakeven_${position.id}")
                     ) {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
                             Text(
-                                text = if (alreadyAtBreakeven) "At BE" else "Breakeven",
+                                text = if (alreadyAtBreakeven) "At BE" else "BE",
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Medium,
+                                fontWeight = FontWeight.SemiBold,
                                 color = if (canBreakeven) BullishEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1
                             )
@@ -1170,13 +1203,12 @@ fun LivePositionCard(
 
                 if (onPartialClose != null) {
                     Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(0.9.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = btnShape,
+                        color = btnBg,
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clip(CircleShape)
+                            .heightIn(min = 38.dp)
+                            .clip(btnShape)
                             .clickable(enabled = canPartial, onClick = onPartialClose)
                             .testTag("position_partial_${position.id}")
                     ) {
@@ -1184,7 +1216,7 @@ fun LivePositionCard(
                             Text(
                                 text = "Partial",
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Medium,
+                                fontWeight = FontWeight.SemiBold,
                                 color = if (canPartial) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                                 maxLines = 1
                             )
@@ -1193,13 +1225,12 @@ fun LivePositionCard(
                 }
 
                 Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(0.9.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shape = btnShape,
+                    color = btnBg,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .clip(CircleShape)
+                        .heightIn(min = 38.dp)
+                        .clip(btnShape)
                         .clickable(enabled = !isPendingClose, onClick = onModifySlTp)
                         .testTag("position_modify_${position.id}")
                 ) {
@@ -1207,7 +1238,7 @@ fun LivePositionCard(
                         Text(
                             text = "SL/TP",
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = FontWeight.SemiBold,
                             color = if (isPendingClose) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f) else MaterialTheme.colorScheme.onSurface,
                             maxLines = 1
                         )
@@ -1216,17 +1247,13 @@ fun LivePositionCard(
 
                 val closeInteraction = remember { MutableInteractionSource() }
                 Surface(
-                    shape = CircleShape,
-                    color = if (isPendingClose) BearishCrimsonContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(
-                        0.9.dp,
-                        if (isPendingClose) BearishCrimson.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant
-                    ),
+                    shape = btnShape,
+                    color = if (palette.isDark) Color(0xFF7F1D1D) else BearishCrimsonContainer,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = 38.dp)
                         .tactilePressScale(closeInteraction, targetScale = 0.95f)
-                        .clip(CircleShape)
+                        .clip(btnShape)
                         .clickable(
                             enabled = !isPendingClose,
                             interactionSource = closeInteraction,
@@ -1243,14 +1270,14 @@ fun LivePositionCard(
                             ) {
                                 CircularProgressIndicator(
                                     strokeWidth = 1.6.dp,
-                                    color = BearishCrimson,
+                                    color = if (palette.isDark) Color(0xFFFECACA) else BearishCrimson,
                                     modifier = Modifier.size(12.dp)
                                 )
                                 Text(
                                     text = "Closing…",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = BearishCrimson,
+                                    color = if (palette.isDark) Color(0xFFFECACA) else BearishCrimson,
                                     maxLines = 1
                                 )
                             }
@@ -1258,8 +1285,8 @@ fun LivePositionCard(
                             Text(
                                 text = "Close",
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (palette.isDark) Color(0xFFFECACA) else BearishCrimson,
                                 maxLines = 1
                             )
                         }

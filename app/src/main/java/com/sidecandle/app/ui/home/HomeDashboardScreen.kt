@@ -145,7 +145,7 @@ fun HomeDashboardScreen(
                 HomeActivityRow(
                     id = "active_${b.basketId}",
                     symbol = b.symbol,
-                    subtitle = "Hedge Basket",
+                    subtitle = "Hedge Basket · ${b.totalLegs} legs",
                     pnlUsd = b.netBasketPnlUsd
                 )
             )
@@ -187,10 +187,10 @@ fun HomeDashboardScreen(
             .background(palette.background)
             .widthIn(max = 780.dp)
             .testTag("home_dashboard_screen"),
-        contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(start = 20.dp, top = 16.dp, end = 20.dp, bottom = 112.dp),
+        verticalArrangement = Arrangement.spacedBy(22.dp)
     ) {
-        // 1. Top Greeting Bar (Avatar -> Settings, Mode Pill, Search -> Live Chart, Bell -> Alerts)
+        // 1. Top Identity Header (Solid #4D8EFF avatar, Side S. + EXNESS LIVE pill, circular bordered settings button)
         item(key = "home_greeting_bar") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -204,34 +204,32 @@ fun HomeDashboardScreen(
                         .weight(1f)
                         .clip(RoundedCornerShape(14.dp))
                         .clickable(onClick = onOpenSettings)
-                        .padding(vertical = 4.dp)
+                        .padding(vertical = 2.dp)
                         .testTag("home_profile_settings_button")
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(46.dp)
+                            .size(40.dp)
                             .clip(CircleShape)
-                            .background(
-                                Brush.linearGradient(listOf(palette.royalBlue, palette.softPurple))
-                            )
+                            .background(if (palette.isDark) Color(0xFF4D8EFF) else palette.royalBlue)
                     ) {
                         Text(
                             text = initials,
-                            style = MaterialTheme.typography.titleSmall,
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            color = if (palette.isDark) Color(0xFF001C46) else Color.White
                         )
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
                                 text = displayName,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+                                fontWeight = FontWeight.SemiBold,
                                 color = palette.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -248,54 +246,76 @@ fun HomeDashboardScreen(
                     }
                 }
 
-                IconButton(
+                Surface(
                     onClick = onOpenSettings,
-                    modifier = Modifier.testTag("home_settings_gear_icon")
+                    shape = CircleShape,
+                    color = palette.cardSurface,
+                    border = if (palette.isDark) BorderStroke(1.dp, Color(0x40424754)) else BorderStroke(1.dp, palette.hairline),
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("home_settings_gear_icon")
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Settings,
-                        contentDescription = "Settings",
-                        tint = palette.textSecondary,
-                        modifier = Modifier.size(22.dp)
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Settings,
+                            contentDescription = "Settings",
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }
 
-        // 2. V3.0 Borderless Balance Card (Split-weight currency + inline sparkline)
+        // 2. Hero Balance Card (#191B23, 24dp radius, header label + pill, split balance + inline sparkline)
         item(key = "home_balance_card") {
-            FintechCard(contentPadding = 18.dp) {
-                Row(
+            FintechCard(contentPadding = 20.dp) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable(onClick = onOpenAlerts),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.weight(1f)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Balance",
-                            style = MaterialTheme.typography.bodySmall,
+                            text = "Total Balance",
+                            style = MaterialTheme.typography.labelMedium,
                             color = palette.textSecondary,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.SemiBold
                         )
                         if (exnessMode.isConnected) {
-                            SplitCurrencyText(
-                                amountUsd = account.equity,
-                                wholeSizeSp = 32f,
-                                decimalSizeSp = 18f,
-                                wholeColor = palette.textPrimary,
-                                decimalColor = palette.textMuted
-                            )
                             val isPos = todayPnl >= 0.0
                             val deltaStr = "${if (isPos) "↗ +" else "↘ -"}$${String.format(Locale.US, "%,.2f", abs(todayPnl))} today"
                             SoftPillBadge(
                                 text = deltaStr,
-                                contentColor = if (isPos) palette.emerald else palette.coral,
+                                contentColor = if (isPos) (if (palette.isDark) Color(0xFFA7F3D0) else palette.emerald) else (if (palette.isDark) Color(0xFFFECACA) else palette.coral),
                                 containerColor = if (isPos) palette.emeraldSoft else palette.coralSoft
+                            )
+                        } else {
+                            SoftPillBadge(
+                                text = "Connect Exness",
+                                contentColor = if (palette.isDark) Color(0xFFFECACA) else palette.coral,
+                                containerColor = palette.coralSoft
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        if (exnessMode.isConnected) {
+                            SplitCurrencyText(
+                                amountUsd = account.equity,
+                                wholeSizeSp = 32f,
+                                decimalSizeSp = 20f,
+                                wholeColor = palette.textPrimary,
+                                decimalColor = palette.textSecondary
                             )
                         } else {
                             Text(
@@ -304,71 +324,65 @@ fun HomeDashboardScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = palette.textMuted
                             )
-                            SoftPillBadge(
-                                text = "Connect Exness in Settings",
-                                contentColor = palette.coral,
-                                containerColor = palette.coralSoft
-                            )
                         }
+                        MiniSparkline(
+                            values = balanceSpark,
+                            lineColor = if (todayPnl >= 0.0) palette.emerald else palette.coral,
+                            modifier = Modifier
+                                .width(96.dp)
+                                .height(28.dp)
+                        )
                     }
-                    MiniSparkline(
-                        values = balanceSpark,
-                        lineColor = if (todayPnl >= 0.0) palette.emerald else palette.coral,
-                        modifier = Modifier
-                            .width(88.dp)
-                            .height(44.dp)
-                            .padding(start = 8.dp)
-                    )
                 }
             }
         }
 
-        // 3. 4 Soft Tonal Circular Quick Actions (Trade, Chart, Hedge, Alerts)
+        // 3. 4 Quick Actions (Rounded 16dp squares w/ subtle border, Amber shield for Hedge)
         item(key = "home_quick_actions") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                QuickActionCircle(
+                QuickActionTile(
                     label = "Trade",
                     icon = Icons.Filled.SwapHoriz,
                     tint = palette.textPrimary,
-                    bgColor = palette.inputSurface,
+                    bgColor = palette.cardSurface,
                     onClick = onOpenTrade,
                     testTag = "home_quick_trade"
                 )
-                QuickActionCircle(
+                QuickActionTile(
                     label = "Chart",
                     icon = Icons.Filled.CandlestickChart,
                     tint = palette.textPrimary,
-                    bgColor = palette.inputSurface,
+                    bgColor = palette.cardSurface,
                     onClick = onOpenLiveChart,
                     testTag = "home_quick_chart"
                 )
-                QuickActionCircle(
+                QuickActionTile(
                     label = "Hedge",
                     icon = Icons.Filled.Shield,
-                    tint = palette.textPrimary,
-                    bgColor = palette.inputSurface,
+                    tint = palette.amber,
+                    bgColor = palette.cardSurface,
                     onClick = onOpenHedgeBot,
                     testTag = "home_quick_hedge"
                 )
-                QuickActionCircle(
+                QuickActionTile(
                     label = "Alerts",
                     icon = Icons.Filled.NotificationsNone,
                     tint = palette.textPrimary,
-                    bgColor = palette.inputSurface,
+                    bgColor = palette.cardSurface,
                     onClick = onOpenAlerts,
                     testTag = "home_quick_alerts"
                 )
             }
         }
 
-        // 4. Signature Midnight Navy Hero Card (Active Hedge Pair or Live Chart Launcher)
+        // 4. Active Hedge Pair Highlight (#1D2027 card w/ outline-variant/30 border & circular arrow)
         item(key = "home_hero_card") {
             if (activeBasket != null) {
                 val pnlPos = activeBasket.netBasketPnlUsd >= 0.0
-                val pnlColor = if (pnlPos) Color(0xFF34D399) else Color(0xFFF87171)
+                val pnlColor = if (pnlPos) palette.emerald else palette.coral
                 val buyVol = activeBasket.legs
                     .filter { it.direction.equals("BUY", ignoreCase = true) }
                     .sumOf { it.lotSize }
@@ -376,120 +390,168 @@ fun HomeDashboardScreen(
                     .filter { it.direction.equals("SELL", ignoreCase = true) }
                     .sumOf { it.lotSize }
 
-                MidnightNavyHeroCard(
+                Surface(
                     onClick = onOpenOpenTrades,
-                    modifier = Modifier.testTag("home_active_hedge_hero")
+                    shape = RoundedCornerShape(24.dp),
+                    color = if (palette.isDark) Color(0xFF1D2027) else palette.heroNavyStart,
+                    border = if (palette.isDark) BorderStroke(1.dp, Color(0x4D424754)) else null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_active_hedge_hero")
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text(
-                            text = "Active Hedge Pair · ${activeBasket.symbol}",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.heroInkSecondary
-                        )
-                        Surface(
-                            shape = CircleShape,
-                            color = Color.White.copy(alpha = 0.14f)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "MT5 Hedge Mode",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Shield,
+                                    contentDescription = "Hedge pair",
+                                    tint = palette.amber,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "${activeBasket.symbol} Hedge",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (palette.isDark) palette.textPrimary else Color.White
+                                )
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = if (palette.isDark) Color(0xFF32353C) else Color.White.copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = "MT5 Hedge",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (palette.isDark) palette.textSecondary else Color.White,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
                         }
-                    }
 
-                    Text(
-                        text = HedgeBotEngine.formatSignedUsd(activeBasket.netBasketPnlUsd),
-                        style = MaterialTheme.typography.displaySmall.copy(fontSize = 30.sp).tabular(),
-                        fontWeight = FontWeight.Bold,
-                        color = pnlColor
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "You BUY ${String.format(Locale.US, "%.2f", buyVol)} · Bot SELL ${String.format(Locale.US, "%.2f", sellVol)}",
-                            style = MaterialTheme.typography.bodySmall.tabular(),
-                            color = palette.heroInkSecondary
-                        )
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = "Open basket",
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Bottom
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = HedgeBotEngine.formatSignedUsd(activeBasket.netBasketPnlUsd),
+                                    style = MaterialTheme.typography.headlineMedium.copy(fontSize = 24.sp).tabular(),
+                                    fontWeight = FontWeight.Bold,
+                                    color = pnlColor
+                                )
+                                Text(
+                                    text = "You BUY ${String.format(Locale.US, "%.2f", buyVol)} · Bot SELL ${String.format(Locale.US, "%.2f", sellVol)}",
+                                    style = MaterialTheme.typography.bodySmall.tabular(),
+                                    color = if (palette.isDark) palette.textSecondary else palette.heroInkSecondary
+                                )
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = if (palette.isDark) palette.inputSurface else Color.White.copy(alpha = 0.16f),
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                        contentDescription = "Open basket",
+                                        tint = if (palette.isDark) palette.textPrimary else Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             } else {
                 val snap = state.marketSnapshot
                 val priceStr = snap.currentPrice?.let { SmartAlertEngine.formatPrice(it) } ?: "--"
-                MidnightNavyHeroCard(
+                Surface(
                     onClick = onOpenLiveChart,
-                    modifier = Modifier.testTag("home_chart_launcher_hero")
+                    shape = RoundedCornerShape(24.dp),
+                    color = if (palette.isDark) Color(0xFF1D2027) else palette.heroNavyStart,
+                    border = if (palette.isDark) BorderStroke(1.dp, Color(0x4D424754)) else null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_chart_launcher_hero")
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text(
-                            text = "${snap.symbol} · ${snap.timeframe.label}",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.heroInkSecondary
-                        )
-                        Surface(
-                            shape = CircleShape,
-                            color = Color.White.copy(alpha = 0.14f)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val exQuote = exnessTradingRepository?.quoteFor(snap.symbol)
-                            val badgeText = when {
-                                exnessMode.isConnected && exQuote != null -> "Spread ${exQuote.spreadPoints} pts"
-                                exnessMode.isConnected -> exnessMode.badgeLabel
-                                else -> "Exness Offline"
-                            }
                             Text(
-                                text = badgeText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                text = "${snap.symbol} · ${snap.timeframe.label}",
+                                style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (palette.isDark) palette.textPrimary else palette.heroInkSecondary
                             )
+                            Surface(
+                                shape = CircleShape,
+                                color = if (palette.isDark) Color(0xFF32353C) else Color.White.copy(alpha = 0.14f)
+                            ) {
+                                val exQuote = exnessTradingRepository?.quoteFor(snap.symbol)
+                                val badgeText = when {
+                                    exnessMode.isConnected && exQuote != null -> "Spread ${exQuote.spreadPoints} pts"
+                                    exnessMode.isConnected -> exnessMode.badgeLabel
+                                    else -> "Exness Offline"
+                                }
+                                Text(
+                                    text = badgeText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (palette.isDark) palette.textSecondary else Color.White,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
                         }
-                    }
 
-                    Text(
-                        text = priceStr,
-                        style = MaterialTheme.typography.displaySmall.copy(fontSize = 30.sp).tabular(),
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Open Live Chart",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF93C5FD)
-                        )
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = "Open Live Chart",
-                            tint = Color(0xFF93C5FD),
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Bottom
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = priceStr,
+                                    style = MaterialTheme.typography.headlineMedium.copy(fontSize = 24.sp).tabular(),
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (palette.isDark) palette.textPrimary else Color.White
+                                )
+                                Text(
+                                    text = "Open Live Chart",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (palette.isDark) palette.royalBlue else Color(0xFF93C5FD)
+                                )
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = if (palette.isDark) palette.inputSurface else Color.White.copy(alpha = 0.16f),
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                        contentDescription = "Open Live Chart",
+                                        tint = if (palette.isDark) palette.textPrimary else Color(0xFF93C5FD),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -504,8 +566,8 @@ fun HomeDashboardScreen(
             ) {
                 Text(
                     text = "Recent",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
+                    fontWeight = FontWeight.SemiBold,
                     color = palette.textPrimary
                 )
                 Text(
@@ -516,14 +578,14 @@ fun HomeDashboardScreen(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onOpenAlerts)
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }
         }
 
         item(key = "home_recent_card") {
             if (recentRows.isEmpty()) {
-                FintechCard(contentPadding = 18.dp) {
+                FintechCard(cornerRadius = 16.dp, contentPadding = 18.dp) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -549,7 +611,7 @@ fun HomeDashboardScreen(
                     }
                 }
             } else {
-                FintechCard(contentPadding = 6.dp) {
+                FintechCard(cornerRadius = 16.dp, contentPadding = 4.dp) {
                     recentRows.forEachIndexed { idx, row ->
                         val isPos = row.pnlUsd >= 0.0
                         val icon = when {
@@ -562,7 +624,7 @@ fun HomeDashboardScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 58.dp)
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .clickable(onClick = onOpenOpenTrades)
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -586,11 +648,11 @@ fun HomeDashboardScreen(
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
-                                Column {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
                                         text = row.symbol,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+                                        fontWeight = FontWeight.SemiBold,
                                         color = palette.textPrimary
                                     )
                                     Text(
@@ -602,8 +664,10 @@ fun HomeDashboardScreen(
                             }
                             Text(
                                 text = HedgeBotEngine.formatSignedUsd(row.pnlUsd),
-                                style = MaterialTheme.typography.titleSmall.tabular(),
-                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontFamily = com.example.ui.theme.SourceCodeProFontFamily,
+                                    fontWeight = FontWeight.Medium
+                                ).tabular(),
                                 color = if (isPos) palette.emerald else palette.coral
                             )
                         }
@@ -621,7 +685,7 @@ fun HomeDashboardScreen(
 }
 
 @Composable
-private fun QuickActionCircle(
+private fun QuickActionTile(
     label: String,
     icon: ImageVector,
     tint: Color,
@@ -629,34 +693,36 @@ private fun QuickActionCircle(
     onClick: () -> Unit,
     testTag: String
 ) {
+    val palette = SideCandleTheme.palette
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 4.dp)
             .testTag(testTag)
     ) {
         Surface(
-            shape = CircleShape,
+            shape = RoundedCornerShape(16.dp),
             color = bgColor,
-            modifier = Modifier.size(54.dp)
+            border = if (palette.isDark) BorderStroke(1.dp, Color(0x40424754)) else null,
+            modifier = Modifier.size(50.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = icon,
                     contentDescription = label,
                     tint = tint,
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(22.dp)
                 )
             }
         }
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Medium,
-            color = SideCandleTheme.palette.textPrimary,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.textSecondary,
             maxLines = 1
         )
     }
