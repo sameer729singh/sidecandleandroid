@@ -1494,7 +1494,8 @@ class SideCandleViewModel(application: Application) : AndroidViewModel(applicati
 
     fun movePositionToBreakeven(positionId: Long) {
         viewModelScope.launch {
-            val pos = _uiState.value.openBrokerPositions.firstOrNull { it.id == positionId }
+            val pos = autoTradingOrchestrator.liveOpenPositions.value.firstOrNull { it.id == positionId }
+                ?: _uiState.value.openBrokerPositions.firstOrNull { it.id == positionId }
             if (pos == null) {
                 _messages.emit("Position not found.")
                 return@launch
@@ -1517,7 +1518,10 @@ class SideCandleViewModel(application: Application) : AndroidViewModel(applicati
 
     fun closePositionsByFilter(profitableOnly: Boolean) {
         viewModelScope.launch {
-            val targets = _uiState.value.openBrokerPositions.filter { pos ->
+            val liveList = autoTradingOrchestrator.liveOpenPositions.value.ifEmpty {
+                _uiState.value.openBrokerPositions
+            }
+            val targets = liveList.filter { pos ->
                 if (profitableOnly) pos.floatingPnlUsd > 0.0 else pos.floatingPnlUsd < 0.0
             }
             if (targets.isEmpty()) {
@@ -1835,7 +1839,10 @@ class SideCandleViewModel(application: Application) : AndroidViewModel(applicati
                 useCloseBy = _uiState.value.hedgeBotState.config.closeByOffsetting,
                 closeReason = "EMERGENCY"
             )
-            _messages.emit("Closed $closed hedge leg(s) · Net ${HedgeBotEngine.formatSignedUsd(pnl)}")
+            _messages.emit(
+                if (closed > 0) "Closed $closed hedge leg(s) · Net ${HedgeBotEngine.formatSignedUsd(pnl)}"
+                else "No open legs closed — synced with Exness. Refresh if closed externally."
+            )
         }
     }
 
@@ -1846,7 +1853,10 @@ class SideCandleViewModel(application: Application) : AndroidViewModel(applicati
                 useCloseBy = true,
                 closeReason = "MANUAL_PAIR"
             )
-            _messages.emit("Close By settled $closed leg(s) · Net ${HedgeBotEngine.formatSignedUsd(pnl)}")
+            _messages.emit(
+                if (closed > 0) "Close By settled $closed leg(s) · Net ${HedgeBotEngine.formatSignedUsd(pnl)}"
+                else "No open legs closed — synced with Exness. Refresh if closed externally."
+            )
         }
     }
 

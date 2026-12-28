@@ -195,6 +195,12 @@ class AutoTradingOrchestrator(
     suspend fun refreshAccountSnapshot(): BrokerAccountSnapshot {
         _isSyncingBroker.value = true
         return try {
+            val exnessRepo = brokerEngine.exnessRepositoryProvider()
+            if (exnessRepo != null && exnessRepo.isTradingReady) {
+                exnessRepo.refreshBalance()
+                exnessRepo.refreshDeals()
+                brokerEngine.reconcileWithExnessState(exnessRepo.state.value)
+            }
             val instruments = repository.getMarketInstrumentsSnapshot().map { it.symbol }.ifEmpty {
                 BrokerAccountSnapshot.DEFAULT_INSTRUMENTS
             }
@@ -215,6 +221,9 @@ class AutoTradingOrchestrator(
         brokerEngine.exnessRepositoryProvider = { repo }
         scope.launch {
             repo.state.collect { exState ->
+                if (exState.isConnected && exState.exnessAuthenticated && exState.lastSyncMs > 0L) {
+                    runCatching { brokerEngine.reconcileWithExnessState(exState) }
+                }
                 val base = brokerEngine.accountManager.updateFromExness(exState)
                 val prevKey = lastBaseAccountKey
                 latestExnessSnapshot = base

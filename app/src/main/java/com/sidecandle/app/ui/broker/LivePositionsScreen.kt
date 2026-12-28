@@ -381,18 +381,12 @@ fun LivePositionsScreen(
             } else {
                 visibleBaskets.forEach { (bId, legs) ->
                     item(key = "basket_card_$bId") {
-                        val netPnl = legs.sumOf { it.floatingPnlUsd + it.swapUsd + it.commissionUsd }
                         val manualCountInBasket = legs.count { it.origin.equals("MANUAL", ignoreCase = true) || it.magicNumber == 0 }
                         val botCountInBasket = legs.size - manualCountInBasket
                         val buyLots = legs.filter { it.direction.equals("BUY", ignoreCase = true) }.sumOf { it.lotSize }
                         val sellLots = legs.filter { it.direction.equals("SELL", ignoreCase = true) }.sumOf { it.lotSize }
                         val isHedged = buyLots > 0.0 && sellLots > 0.0
                         val netExp = kotlin.math.abs(buyLots - sellLots)
-                        val pnlCol = if (netPnl >= 0.0) palette.emerald else palette.coral
-                        val basketSpark = remember(legs) {
-                            val total = legs.sumOf { it.floatingPnlUsd }
-                            listOf(0.0, total * 0.3, total * 0.1, total * 0.65, total)
-                        }
 
                         FintechCard(
                             cornerRadius = 24.dp,
@@ -447,19 +441,9 @@ fun LivePositionsScreen(
                                                 color = palette.textSecondary
                                             )
                                         }
-                                        MiniSparkline(
-                                            values = basketSpark,
-                                            lineColor = pnlCol,
-                                            modifier = Modifier
-                                                .width(50.dp)
-                                                .height(22.dp)
-                                                .padding(horizontal = 4.dp)
-                                        )
-                                        Text(
-                                            text = "${if (netPnl >= 0) "+" else ""}$${String.format(Locale.US, "%.2f", netPnl)}",
-                                            style = MaterialTheme.typography.titleMedium.tabular(),
-                                            fontWeight = FontWeight.Bold,
-                                            color = pnlCol
+                                        LiveBasketPnlHeader(
+                                            legs = legs,
+                                            liveMarksFlow = liveMarksFlow
                                         )
                                     }
 
@@ -672,10 +656,21 @@ fun LivePositionsScreen(
     }
 
     if (showCloseAllConfirm) {
-        val profitablePositions = openPositions.filter { it.floatingPnlUsd > 0.0 }
-        val losingPositions = openPositions.filter { it.floatingPnlUsd < 0.0 }
-        val profitableSum = profitablePositions.sumOf { it.floatingPnlUsd }
-        val losingSum = losingPositions.sumOf { it.floatingPnlUsd }
+        val liveMarks = liveMarksFlow?.collectAsStateWithLifecycle()?.value.orEmpty()
+        val liveOverlay = liveEquityFlow?.collectAsStateWithLifecycle()?.value
+        val livePnlOf: (BrokerPositionEntity) -> Double = { pos ->
+            liveMarks[pos.id]?.floatingPnlUsd ?: pos.floatingPnlUsd
+        }
+        val dialogTotalFloating = liveOverlay?.floatingPnlUsd ?: openPositions.sumOf(livePnlOf)
+        val dialogFloatingColor = when {
+            dialogTotalFloating > 0.0 -> BullishEmerald
+            dialogTotalFloating < 0.0 -> BearishCrimson
+            else -> MaterialTheme.colorScheme.onSurface
+        }
+        val profitablePositions = openPositions.filter { livePnlOf(it) > 0.0 }
+        val losingPositions = openPositions.filter { livePnlOf(it) < 0.0 }
+        val profitableSum = profitablePositions.sumOf(livePnlOf)
+        val losingSum = losingPositions.sumOf(livePnlOf)
 
         AlertDialog(
             onDismissRequest = { showCloseAllConfirm = false },
@@ -712,11 +707,11 @@ fun LivePositionsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = String.format(Locale.US, "%+,.2f USD", totalFloating),
+                                text = String.format(Locale.US, "%+,.2f USD", dialogTotalFloating),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontFamily = SourceCodeProFontFamily,
                                 fontWeight = FontWeight.Bold,
-                                color = floatingColor
+                                color = dialogFloatingColor
                             )
                         }
                     }
@@ -873,6 +868,53 @@ private fun LivePositionsHeroMetrics(
                 modifier = Modifier.weight(1f)
             )
         }
+    }
+}
+
+@Composable
+private fun LiveBasketPnlHeader(
+    legs: List<BrokerPositionEntity>,
+    liveMarksFlow: StateFlow<Map<Long, LivePositionMark>>?
+) {
+    val palette = SideCandleTheme.palette
+    val liveMarks = liveMarksFlow?.collectAsStateWithLifecycle()?.value
+    val floatingTotal = legs.sumOf { leg ->
+        liveMarks?.get(leg.id)?.floatingPnlUsd ?: leg.floatingPnlUsd
+    }
+    val feesTotal = legs.sumOf { it.swapUsd + it.commissionUsd }
+    val netPnl = floatingTotal + feesTotal
+    val targetPnlColor = if (netPnl >= 0.0) palette.emerald else palette.coral
+    val pnlCol by animateColorAsState(
+        targetValue = targetPnlColor,
+        animationSpec = tween(MotionTokens.DURATION_STANDARD, easing = MotionTokens.EaseOutCurve),
+        label = "basket_pnl_color"
+    )
+    val basketSpark = remember(floatingTotal) {
+        listOf(0.0, floatingTotal * 0.3, floatingTotal * 0.1, floatingTotal * 0.65, floatingTotal)
+    }
+    val absPnl = kotlin.math.abs(netPnl)
+    val pnlText = if (netPnl >= 0.0) {
+        "+$${String.format(Locale.US, "%,.2f", absPnl)}"
+    } else {
+        "-$${String.format(Locale.US, "%,.2f", absPnl)}"
+    }
+
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        MiniSparkline(
+            values = basketSpark,
+            lineColor = pnlCol,
+            modifier = Modifier
+                .width(50.dp)
+                .height(22.dp)
+                .padding(horizontal = 4.dp)
+        )
+        OdometerText(
+            text = pnlText,
+            style = MaterialTheme.typography.titleMedium.tabular().copy(
+                fontWeight = FontWeight.Bold
+            ),
+            color = pnlCol
+        )
     }
 }
 
@@ -1134,7 +1176,9 @@ fun LivePositionCard(
             // 4-Pill Single-Row Action Bar (Breakeven, Partial, SL/TP, Close)
             val alreadyAtBreakeven = position.stopLoss != null &&
                 kotlin.math.abs(position.stopLoss - position.entryPrice) <= 1e-6
-            val canBreakeven = !isPendingClose && position.floatingPnlUsd > 0.0 && !alreadyAtBreakeven
+            val liveBreakevenMark = liveMarksFlow?.collectAsStateWithLifecycle()?.value?.get(position.id)
+            val livePnlForBreakeven = liveBreakevenMark?.floatingPnlUsd ?: position.floatingPnlUsd
+            val canBreakeven = !isPendingClose && livePnlForBreakeven > 0.0 && !alreadyAtBreakeven
             val canPartial = !isPendingClose && position.lotSize >= 0.02
 
             Row(
