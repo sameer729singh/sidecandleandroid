@@ -45,6 +45,7 @@ class HedgeBotCoordinator(
     private val otherBotMagicProvider: () -> Set<Int> = { setOf(20260501) }
 ) {
     private val actionMutex = Mutex()
+    private val inFlightLegIds = mutableSetOf<String>()
     private val _state = MutableStateFlow(HedgeBotRuntimeState())
     val state: StateFlow<HedgeBotRuntimeState> = _state.asStateFlow()
 
@@ -93,13 +94,15 @@ class HedgeBotCoordinator(
                     val marginMode = marginModeProvider()
                     val quote = orchestrator.brokerEngine.getLiveQuote(cfg.symbol)
                     val spreadPts = quote?.spreadPoints ?: 0.0
+                    val volSpec = resolveVolumeSpec(cfg.symbol)
                     val basket = HedgeBotEngine.buildActiveBasket(
                         config = cfg,
                         openPositions = openPositions,
                         currentSpreadPoints = spreadPts,
                         referencePrice = quote?.lastPrice,
                         bid = quote?.bid,
-                        ask = quote?.ask
+                        ask = quote?.ask,
+                        volumeSpec = volSpec
                     )
                     val status = HedgeBotEngine.resolveStatus(cfg, basket)
                     val dupWarn = if (cfg.magicNumber in otherBotMagicProvider()) {
@@ -201,13 +204,15 @@ class HedgeBotCoordinator(
         val lastPrice = brokerQuote?.lastPrice?.takeIf { it.isFinite() && it > 0.0 }
             ?: tick.lastPrice.takeIf { it.isFinite() && it > 0.0 }
             ?: ((bid + ask) / 2.0)
+        val volSpec = resolveVolumeSpec(cfg.symbol)
         val basket = HedgeBotEngine.buildActiveBasket(
             config = cfg,
             openPositions = openPositions,
             currentSpreadPoints = spreadPts,
             referencePrice = lastPrice,
             bid = bid,
-            ask = ask
+            ask = ask,
+            volumeSpec = volSpec
         )
         val status = HedgeBotEngine.resolveStatus(cfg, basket)
         _state.update {
@@ -221,7 +226,7 @@ class HedgeBotCoordinator(
         if (basket == null || !cfg.isEnabled || status == HedgeBotStatus.PAUSED) return
 
         val now = System.currentTimeMillis()
-        val decision = HedgeBotEngine.evaluateBasketAction(cfg, basket, bid, ask, now)
+        val decision = HedgeBotEngine.evaluateBasketAction(cfg, basket, bid, ask, now, minLot = volSpec.minLot)
         when (decision) {
             is HedgeBasketDecision.CloseBasket -> {
                 executeCloseBasket(
@@ -435,7 +440,13 @@ class HedgeBotCoordinator(
         takeProfit: Double?
     ): BrokerOrderResponse {
         val normSymbol = symbol.trim().uppercase(Locale.US)
-        val safeLot = HedgeBotEngine.snapLotToStep(lotSize, maxLot = HedgeBotDefaults.DEFAULT_MAX_TOTAL_LOTS_CEILING)
+        val volSpec = resolveVolumeSpec(normSymbol)
+        val safeLot = HedgeBotEngine.snapLotToStep(
+            rawLot = lotSize,
+            step = volSpec.step,
+            minLot = volSpec.minLot,
+            maxLot = volSpec.maxLot
+        )
         val existingBasketId = _state.value.activeBasket?.takeIf {
             InstrumentSymbolResolver.isSameInstrument(it.symbol, normSymbol)
         }?.basketId
@@ -504,41 +515,99 @@ class HedgeBotCoordinator(
 
     private suspend fun executeOpenHedgeLeg(cfg: HedgeBotConfig, decision: HedgeBasketDecision.OpenHedgeLeg) {
         actionMutex.withLock {
-            val response = orchestrator.brokerEngine.placeOrder(
-                BrokerOrderRequest(
-                    idempotencyKey = "HB-LEG-${decision.basketId}-${System.currentTimeMillis()}",
-                    symbol = decision.symbol,
-                    direction = decision.direction,
-                    lotSize = decision.lotSize,
-                    entryPrice = 0.0,
-                    stopLoss = null,
-                    takeProfit = null,
-                    strategyName = HedgeBotDefaults.BOT_NAME,
-                    reason = decision.reason,
-                    accountMode = if (isLiveModeProvider()) AccountMode.REAL else AccountMode.DEMO,
-                    comment = "HedgeBot Auto",
-                    orderType = OrderExecutionType.MARKET,
-                    origin = TradeOrigin.AUTO,
-                    basketId = decision.basketId,
-                    magicNumber = cfg.magicNumber
-                )
+            val uniqueLegId = decision.uniqueLegId
+            val deterministicIdemKey = "HB-LEG-$uniqueLegId"
+            if (uniqueLegId in inFlightLegIds) return@withLock
+
+            // Re-verify fresh open positions to avoid duplicate hedge legs on rapid ticks
+            val freshOpenPositions = repository.getOpenBrokerPositionsSnapshot()
+            cachedOpenPositions = freshOpenPositions
+            val basketLegs = freshOpenPositions.filter { it.basketId == decision.basketId }
+            if (basketLegs.isEmpty()) return@withLock
+            if (basketLegs.size >= cfg.effectiveMaxLegs) return@withLock
+            if (cfg.maxOpenPositions > 0 && freshOpenPositions.size >= cfg.maxOpenPositions) {
+                val msg = "Blocked Leg ${decision.legNumber}: max open positions (${cfg.maxOpenPositions}) reached."
+                _state.update { it.copy(lastEventMessage = msg) }
+                logAuditEvent("Hedge Leg Blocked", msg, "WARNING")
+                return@withLock
+            }
+            val alreadyExists = basketLegs.any {
+                it.idempotencyKey == deterministicIdemKey ||
+                    it.brokerResponse.contains(uniqueLegId, ignoreCase = true)
+            } || basketLegs.size + 1 != decision.legNumber
+            if (alreadyExists) return@withLock
+
+            // Verify broker account hedging rules & free margin before opening the leg
+            if (isLiveModeProvider() && marginModeProvider() == BrokerAccountMarginMode.NETTING) {
+                val msg = "Blocked Leg ${decision.legNumber}: connected account is in Netting Mode."
+                _state.update { it.copy(lastEventMessage = msg) }
+                logAuditEvent("Hedge Leg Blocked", msg, "WARNING")
+                return@withLock
+            }
+
+            val volSpec = resolveVolumeSpec(decision.symbol)
+            val normalizedLot = HedgeBotEngine.snapLotToStep(
+                rawLot = decision.lotSize,
+                step = volSpec.step,
+                minLot = volSpec.minLot,
+                maxLot = volSpec.maxLot
             )
-            if (response.isConfirmed) {
-                orchestrator.refreshAccountSnapshot()
-                logAuditEvent(
-                    title = "Auto-Hedge Triggered (${decision.direction})",
-                    detail = "${decision.reason} · Placed ${String.format(Locale.US, "%.2f", decision.lotSize)} lot #${response.brokerOrderId} (Magic #${cfg.magicNumber}).",
-                    alertType = decision.direction
+            val account = orchestrator.accountSnapshot.value
+            if (account.connected && account.freeMargin > 0.0) {
+                val requiredMargin = MarginCalculator.requiredMarginUsd(
+                    symbol = decision.symbol,
+                    price = decision.triggerPrice.coerceAtLeast(0.01),
+                    lotSize = normalizedLot,
+                    leverage = account.leverage.coerceAtLeast(1)
                 )
-                _state.update {
-                    it.copy(lastEventMessage = "Opened AUTO ${decision.direction} ${String.format(Locale.US, "%.2f", decision.lotSize)} lot @ ${String.format(Locale.US, "%.2f", response.executedPrice ?: decision.triggerPrice)}")
+                if (account.freeMargin < requiredMargin) {
+                    val msg = "Insufficient free margin for Leg ${decision.legNumber} ($normalizedLot lot): need $${String.format(Locale.US, "%.2f", requiredMargin)}, free $${String.format(Locale.US, "%.2f", account.freeMargin)}."
+                    _state.update { it.copy(lastEventMessage = msg) }
+                    logAuditEvent("Hedge Margin Guard", msg, "WARNING")
+                    return@withLock
                 }
-            } else {
-                logAuditEvent(
-                    title = "Hedge Leg Rejected",
-                    detail = response.message,
-                    alertType = "WARNING"
+            }
+
+            inFlightLegIds.add(uniqueLegId)
+            try {
+                val response = orchestrator.brokerEngine.placeOrder(
+                    BrokerOrderRequest(
+                        idempotencyKey = deterministicIdemKey,
+                        symbol = decision.symbol,
+                        direction = decision.direction,
+                        lotSize = normalizedLot,
+                        entryPrice = 0.0,
+                        stopLoss = null,
+                        takeProfit = null,
+                        strategyName = HedgeBotDefaults.BOT_NAME,
+                        reason = decision.reason,
+                        accountMode = if (isLiveModeProvider()) AccountMode.REAL else AccountMode.DEMO,
+                        comment = "HB $uniqueLegId".take(31),
+                        orderType = OrderExecutionType.MARKET,
+                        origin = TradeOrigin.AUTO,
+                        basketId = decision.basketId,
+                        magicNumber = cfg.magicNumber
+                    )
                 )
+                if (response.isConfirmed) {
+                    orchestrator.refreshAccountSnapshot()
+                    logAuditEvent(
+                        title = "Auto-Hedge Leg ${decision.legNumber} (${decision.direction})",
+                        detail = "${decision.reason} · Placed ${String.format(Locale.US, "%.2f", normalizedLot)} lot #${response.brokerOrderId} (Magic #${cfg.magicNumber}).",
+                        alertType = decision.direction
+                    )
+                    _state.update {
+                        it.copy(lastEventMessage = "Opened Leg ${decision.legNumber} ${decision.direction} ${String.format(Locale.US, "%.2f", normalizedLot)} lot @ ${String.format(Locale.US, "%.2f", response.executedPrice ?: decision.triggerPrice)}")
+                    }
+                } else {
+                    logAuditEvent(
+                        title = "Hedge Leg ${decision.legNumber} Rejected",
+                        detail = response.message,
+                        alertType = "WARNING"
+                    )
+                }
+            } finally {
+                inFlightLegIds.remove(uniqueLegId)
             }
         }
     }
@@ -676,13 +745,15 @@ class HedgeBotCoordinator(
         cachedOpenPositions = openPositions
         val quote = orchestrator.brokerEngine.getLiveQuote(cfg.symbol)
         val spreadPts = quote?.spreadPoints ?: 0.0
+        val volSpec = resolveVolumeSpec(cfg.symbol)
         val basket = HedgeBotEngine.buildActiveBasket(
             config = cfg,
             openPositions = openPositions,
             currentSpreadPoints = spreadPts,
             referencePrice = quote?.lastPrice,
             bid = quote?.bid,
-            ask = quote?.ask
+            ask = quote?.ask,
+            volumeSpec = volSpec
         )
         _state.update {
             it.copy(
@@ -691,6 +762,15 @@ class HedgeBotCoordinator(
                 chartOverlay = HedgeBotEngine.buildChartOverlay(cfg, basket)
             )
         }
+    }
+
+    private fun resolveVolumeSpec(symbol: String): BrokerVolumeSpec {
+        val quote = orchestrator.brokerEngine.getLiveQuote(symbol)
+        return BrokerVolumeSpec(
+            minLot = quote?.minVolume?.takeIf { it.isFinite() && it > 0.0 } ?: HedgeBotDefaults.MIN_LOT,
+            maxLot = quote?.maxVolume?.takeIf { it.isFinite() && it > 0.0 } ?: HedgeBotDefaults.DEFAULT_MAX_TOTAL_LOTS_CEILING,
+            step = quote?.volumeStep?.takeIf { it.isFinite() && it > 0.0 } ?: HedgeBotDefaults.LOT_STEP
+        )
     }
 
     private fun resolveCurrentSpreadPoints(symbol: String): Double {

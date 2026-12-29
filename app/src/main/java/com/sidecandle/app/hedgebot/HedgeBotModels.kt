@@ -60,11 +60,12 @@ enum class HedgeLotRatioPreset(val ratio: Double, val label: String) {
     FLAT_1X(1.0, "1.0x (Flat)"),
     RATIO_1_2X(1.2, "1.2x"),
     RATIO_1_5X(1.5, "1.5x"),
-    CUSTOM(1.25, "Custom");
+    RATIO_2_0X(2.0, "2.0x"),
+    CUSTOM(2.0, "Custom");
 
     companion object {
         fun fromRaw(raw: String?): HedgeLotRatioPreset =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: FLAT_1X
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: RATIO_2_0X
     }
 }
 
@@ -93,12 +94,23 @@ enum class BrokerAccountMarginMode(val label: String) {
     NETTING("Netting Mode")
 }
 
+data class BrokerVolumeSpec(
+    val minLot: Double = HedgeBotDefaults.MIN_LOT,
+    val maxLot: Double = HedgeBotDefaults.DEFAULT_MAX_TOTAL_LOTS_CEILING,
+    val step: Double = HedgeBotDefaults.LOT_STEP
+)
+
 object HedgeBotDefaults {
     const val BOT_KEY = "hedgebot:main"
     const val BOT_NAME = "HedgeBot"
     const val DEFAULT_MAGIC_NUMBER = 202602
-    const val DEFAULT_MAX_RATIO_CEILING = 2.0
-    const val DEFAULT_MAX_TOTAL_LOTS_CEILING = 0.50
+    const val DEFAULT_LOT_MULTIPLIER = 2.0
+    const val DEFAULT_MAX_RATIO_CEILING = 10.0
+    const val DEFAULT_MAX_HEDGE_LEGS = 5
+    const val UNLIMITED_LEGS_VALUE = 0
+    const val DEFAULT_MAX_TOTAL_LOTS = 2.00
+    const val DEFAULT_MAX_TOTAL_LOTS_CEILING = 50.0
+    const val DEFAULT_MAX_OPEN_POSITIONS = 10
     const val LOT_STEP = 0.01
     const val MIN_LOT = 0.01
     val SUPPORTED_SYMBOLS = listOf("XAUUSD", "BTCUSDT", "ETHUSDT", "EURUSD", "GBPUSD", "USDJPY")
@@ -122,13 +134,14 @@ data class HedgeBotConfig(
     val hedgeTriggerDistance: Double = 250.0,
     val triggerUnit: HedgeTriggerUnit = HedgeTriggerUnit.POINTS,
     val anchorMode: HedgeAnchorMode = HedgeAnchorMode.LATEST_LEG,
-    val maxHedgeLegs: Int = 4,
+    val maxHedgeLegs: Int = HedgeBotDefaults.DEFAULT_MAX_HEDGE_LEGS,
     val basketTpUsd: Double = 5.0,
     val basketMaxLossUsd: Double = 100.0,
-    val lotRatioPreset: HedgeLotRatioPreset = HedgeLotRatioPreset.FLAT_1X,
-    val customLotRatio: Double = 1.25,
+    val lotRatioPreset: HedgeLotRatioPreset = HedgeLotRatioPreset.RATIO_2_0X,
+    val customLotRatio: Double = HedgeBotDefaults.DEFAULT_LOT_MULTIPLIER,
     val lotBasis: HedgeLotBasis = HedgeLotBasis.PREVIOUS_LEG,
-    val maxTotalBasketLots: Double = 0.50,
+    val maxTotalBasketLots: Double = HedgeBotDefaults.DEFAULT_MAX_TOTAL_LOTS,
+    val maxOpenPositions: Int = HedgeBotDefaults.DEFAULT_MAX_OPEN_POSITIONS,
     val maxAllowedSpreadPts: Double = 50.0,
     val autoDetectManualOrder: Boolean = true,
     val manualOrderFilter: ManualOrderFilter = ManualOrderFilter.ANY_ON_PAIR,
@@ -144,11 +157,21 @@ data class HedgeBotConfig(
             else -> lotRatioPreset.ratio
         }
 
+    val isUnlimitedLegs: Boolean
+        get() = hedgeMode == HedgeBotMode.ZONE_RECOVERY && maxHedgeLegs <= HedgeBotDefaults.UNLIMITED_LEGS_VALUE
+
     val effectiveMaxLegs: Int
         get() = when (hedgeMode) {
-            HedgeBotMode.DEFENSIVE_LOCK -> maxHedgeLegs.coerceIn(2, 2)
-            HedgeBotMode.ZONE_RECOVERY -> maxHedgeLegs.coerceIn(2, 10)
+            HedgeBotMode.DEFENSIVE_LOCK -> 2
+            HedgeBotMode.ZONE_RECOVERY -> if (maxHedgeLegs <= HedgeBotDefaults.UNLIMITED_LEGS_VALUE) {
+                Int.MAX_VALUE
+            } else {
+                maxHedgeLegs.coerceAtLeast(2)
+            }
         }
+
+    fun formatMaxLegsLabel(): String =
+        if (isUnlimitedLegs) "∞" else effectiveMaxLegs.toString()
 
     fun formatTriggerLabel(): String {
         val valueStr = when (triggerUnit) {
@@ -193,7 +216,10 @@ data class HedgeActiveBasket(
     val nextDirection: String?,
     val nextLotSize: Double,
     val tpProgressFraction: Float,
-    val lossProgressFraction: Float
+    val lossProgressFraction: Float,
+    val originalLotSize: Double = manualLeg?.lotSize ?: legs.firstOrNull()?.lotSize ?: 0.0,
+    val currentLegNumber: Int = legs.size,
+    val totalAccountOpenPositions: Int = legs.size
 ) {
     val totalLegs: Int get() = legs.size
     val manualCount: Int get() = legs.count { it.origin.equals("MANUAL", ignoreCase = true) || it.magicNumber == 0 }
@@ -251,7 +277,9 @@ sealed interface HedgeBasketDecision {
         val direction: String,
         val lotSize: Double,
         val triggerPrice: Double,
-        val reason: String
+        val reason: String,
+        val legNumber: Int = 2,
+        val uniqueLegId: String = "${basketId}-L${legNumber}"
     ) : HedgeBasketDecision
     data class CloseBasket(
         val basketId: String,

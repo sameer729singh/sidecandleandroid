@@ -19,13 +19,14 @@ object HedgeBotEngine {
         hedgeTriggerDistance = 250.0,
         triggerUnit = HedgeTriggerUnit.POINTS,
         anchorMode = HedgeAnchorMode.LATEST_LEG,
-        maxHedgeLegs = 4,
+        maxHedgeLegs = HedgeBotDefaults.DEFAULT_MAX_HEDGE_LEGS,
         basketTpUsd = 5.0,
         basketMaxLossUsd = 100.0,
-        lotRatioPreset = HedgeLotRatioPreset.FLAT_1X,
-        customLotRatio = 1.25,
+        lotRatioPreset = HedgeLotRatioPreset.RATIO_2_0X,
+        customLotRatio = HedgeBotDefaults.DEFAULT_LOT_MULTIPLIER,
         lotBasis = HedgeLotBasis.PREVIOUS_LEG,
-        maxTotalBasketLots = HedgeBotDefaults.DEFAULT_MAX_TOTAL_LOTS_CEILING,
+        maxTotalBasketLots = HedgeBotDefaults.DEFAULT_MAX_TOTAL_LOTS,
+        maxOpenPositions = HedgeBotDefaults.DEFAULT_MAX_OPEN_POSITIONS,
         maxAllowedSpreadPts = 50.0,
         autoDetectManualOrder = true,
         manualOrderFilter = ManualOrderFilter.ANY_ON_PAIR,
@@ -55,53 +56,82 @@ object HedgeBotEngine {
         minLot: Double = HedgeBotDefaults.MIN_LOT,
         maxLot: Double = HedgeBotDefaults.DEFAULT_MAX_TOTAL_LOTS_CEILING
     ): Double {
-        if (!rawLot.isFinite() || rawLot <= 0.0) return minLot
-        val clamped = rawLot.coerceIn(minLot, maxLot.coerceAtLeast(minLot))
-        val steps = floor((clamped + 1e-9) / step)
-        return round((steps * step) * 100.0) / 100.0
+        val safeStep = step.takeIf { it.isFinite() && it > 0.0 } ?: HedgeBotDefaults.LOT_STEP
+        val safeMin = minLot.takeIf { it.isFinite() && it > 0.0 } ?: HedgeBotDefaults.MIN_LOT
+        val safeMax = maxLot.takeIf { it.isFinite() && it >= safeMin } ?: safeMin
+        if (!rawLot.isFinite() || rawLot <= 0.0) return safeMin
+        val clamped = rawLot.coerceIn(safeMin, safeMax)
+        val steps = floor((clamped - safeMin + 1e-9) / safeStep).coerceAtLeast(0.0)
+        val snapped = safeMin + steps * safeStep
+        val scale = if (safeStep < 0.001) 10_000.0 else if (safeStep < 0.01) 1_000.0 else 100.0
+        return (round(snapped * scale) / scale).coerceIn(safeMin, safeMax)
     }
 
+    /**
+     * Computes the next hedge leg volume using:
+     * - Leg 2: Original Lot × Hedge Multiplier (since latestLegLot == leg1Lot)
+     * - Leg 3+: Previous Hedge Lot × Hedge Multiplier (in PREVIOUS_LEG basis, default)
+     *   or Original Lot × Hedge Multiplier (in MANUAL_LEG_1 basis)
+     * Normalized strictly to broker min/max/volume step and remaining basket total lot cap.
+     */
     fun computeNextHedgeLot(
         config: HedgeBotConfig,
         leg1Lot: Double,
         latestLegLot: Double,
-        currentTotalLots: Double
+        currentTotalLots: Double,
+        volumeSpec: BrokerVolumeSpec = BrokerVolumeSpec()
     ): Double {
+        val safeMin = volumeSpec.minLot.takeIf { it.isFinite() && it > 0.0 } ?: HedgeBotDefaults.MIN_LOT
+        val safeMax = volumeSpec.maxLot.takeIf { it.isFinite() && it >= safeMin } ?: HedgeBotDefaults.DEFAULT_MAX_TOTAL_LOTS_CEILING
+        val safeStep = volumeSpec.step.takeIf { it.isFinite() && it > 0.0 } ?: HedgeBotDefaults.LOT_STEP
+
         val ratio = config.effectiveLotRatio.coerceIn(1.0, HedgeBotDefaults.DEFAULT_MAX_RATIO_CEILING)
         val basisLot = when (config.lotBasis) {
             HedgeLotBasis.PREVIOUS_LEG -> latestLegLot
             HedgeLotBasis.MANUAL_LEG_1 -> leg1Lot
-        }.coerceAtLeast(HedgeBotDefaults.MIN_LOT)
+        }.coerceAtLeast(safeMin)
 
         val remainingCeiling = (config.maxTotalBasketLots - currentTotalLots).coerceAtLeast(0.0)
-        if (remainingCeiling + 1e-9 < HedgeBotDefaults.MIN_LOT) return 0.0
+        if (remainingCeiling + 1e-9 < safeMin) return 0.0
 
+        val maxAllowedForLeg = minOf(remainingCeiling, safeMax)
         val rawNext = basisLot * ratio
-        val capped = rawNext.coerceAtMost(remainingCeiling)
-        val snapped = snapLotToStep(capped, maxLot = remainingCeiling.coerceAtLeast(HedgeBotDefaults.MIN_LOT))
-        return if (snapped > remainingCeiling + 1e-9) 0.0 else snapped
+        val capped = rawNext.coerceAtMost(maxAllowedForLeg)
+        val snapped = snapLotToStep(capped, step = safeStep, minLot = safeMin, maxLot = maxAllowedForLeg)
+        return if (snapped > remainingCeiling + 1e-9 || snapped + 1e-9 < safeMin) 0.0 else snapped
     }
 
     fun computeWorstCasePreview(
         config: HedgeBotConfig,
         leg1Lot: Double = 0.01,
         referencePrice: Double = 2650.0,
-        leverage: Int = 200
+        leverage: Int = 200,
+        volumeSpec: BrokerVolumeSpec = BrokerVolumeSpec()
     ): HedgeWorstCasePreview {
-        val maxLegs = config.effectiveMaxLegs
-        val safeStart = snapLotToStep(leg1Lot, maxLot = HedgeBotDefaults.DEFAULT_MAX_TOTAL_LOTS_CEILING)
+        val previewMaxLegs = if (config.isUnlimitedLegs) 10 else config.effectiveMaxLegs.coerceAtMost(12)
+        val safeStart = snapLotToStep(
+            leg1Lot,
+            step = volumeSpec.step,
+            minLot = volumeSpec.minLot,
+            maxLot = volumeSpec.maxLot
+        )
         val lots = mutableListOf(safeStart)
         var runningTotal = safeStart
         var buyTotal = safeStart
         var sellTotal = 0.0
         val ratio = config.effectiveLotRatio.coerceIn(1.0, HedgeBotDefaults.DEFAULT_MAX_RATIO_CEILING)
 
-        for (i in 1 until maxLegs) {
+        for (i in 1 until previewMaxLegs) {
             val base = when (config.lotBasis) {
                 HedgeLotBasis.PREVIOUS_LEG -> lots.last()
                 HedgeLotBasis.MANUAL_LEG_1 -> safeStart
             }
-            val next = round((base * ratio).coerceAtLeast(HedgeBotDefaults.MIN_LOT) * 100.0) / 100.0
+            val next = snapLotToStep(
+                rawLot = (base * ratio).coerceAtLeast(volumeSpec.minLot),
+                step = volumeSpec.step,
+                minLot = volumeSpec.minLot,
+                maxLot = volumeSpec.maxLot
+            )
             lots += next
             runningTotal += next
             if (i % 2 == 0) buyTotal += next else sellTotal += next
@@ -111,7 +141,7 @@ object HedgeBotEngine {
         val unhedgedMargin = MarginCalculator.requiredMarginUsd(
             symbol = config.symbol,
             price = referencePrice.takeIf { it > 0.0 } ?: 100.0,
-            lotSize = netExposure.coerceAtLeast(if (maxLegs == 1) safeStart else 0.0),
+            lotSize = netExposure.coerceAtLeast(if (previewMaxLegs == 1) safeStart else 0.0),
             leverage = leverage
         )
         val totalRounded = round(runningTotal * 100.0) / 100.0
@@ -130,7 +160,8 @@ object HedgeBotEngine {
         currentSpreadPoints: Double,
         referencePrice: Double? = null,
         bid: Double? = null,
-        ask: Double? = null
+        ask: Double? = null,
+        volumeSpec: BrokerVolumeSpec = BrokerVolumeSpec()
     ): HedgeActiveBasket? {
         val hasLiveBidAsk = bid != null && ask != null &&
             bid.isFinite() && ask.isFinite() && bid > 0.0 && ask > 0.0
@@ -191,10 +222,17 @@ object HedgeBotEngine {
             Triple(upper, lower, nextTrig)
         }
 
-        val nextLot = if (basketLegs.size >= config.effectiveMaxLegs) {
+        val canOpenAnotherLeg = basketLegs.size < config.effectiveMaxLegs
+        val nextLot = if (!canOpenAnotherLeg) {
             0.0
         } else {
-            computeNextHedgeLot(config, manualLeg.lotSize, latestLeg.lotSize, totalOpenLots)
+            computeNextHedgeLot(
+                config = config,
+                leg1Lot = manualLeg.lotSize,
+                latestLegLot = latestLeg.lotSize,
+                currentTotalLots = totalOpenLots,
+                volumeSpec = volumeSpec
+            )
         }
 
         val tpTarget = config.basketTpUsd.coerceAtLeast(0.01)
@@ -221,10 +259,13 @@ object HedgeBotEngine {
             upperLockPrice = upperLock,
             lowerTriggerPrice = lowerTrigger,
             nextTriggerPrice = nextTriggerPrice,
-            nextDirection = if (basketLegs.size < config.effectiveMaxLegs) nextDirection else null,
+            nextDirection = if (canOpenAnotherLeg) nextDirection else null,
             nextLotSize = nextLot,
             tpProgressFraction = tpFraction,
-            lossProgressFraction = lossFraction
+            lossProgressFraction = lossFraction,
+            originalLotSize = manualLeg.lotSize,
+            currentLegNumber = basketLegs.size,
+            totalAccountOpenPositions = openPositions.size
         )
     }
 
@@ -233,13 +274,14 @@ object HedgeBotEngine {
         basket: HedgeActiveBasket?,
         bid: Double,
         ask: Double,
-        nowEpochMs: Long = System.currentTimeMillis()
+        nowEpochMs: Long = System.currentTimeMillis(),
+        minLot: Double = HedgeBotDefaults.MIN_LOT
     ): HedgeBasketDecision {
         if (!config.isEnabled || basket == null) return HedgeBasketDecision.None
         if (config.pauseUntilUtcMs != null && config.pauseUntilUtcMs > nowEpochMs) return HedgeBasketDecision.None
         if (bid <= 0.0 || ask <= 0.0 || !bid.isFinite() || !ask.isFinite()) return HedgeBasketDecision.None
 
-        // 1. Check Basket Target TP & Safety Max Loss first (even when paused check cleared)
+        // 1. Check Basket Target TP & Safety Max Loss first
         if (config.basketTpUsd > 0.0 && basket.netBasketPnlUsd >= config.basketTpUsd) {
             return HedgeBasketDecision.CloseBasket(
                 basketId = basket.basketId,
@@ -256,22 +298,39 @@ object HedgeBotEngine {
             )
         }
 
-        // 2. Check max hedge legs ceiling
+        // 2. Check max hedge legs ceiling (when not unlimited)
         if (basket.totalLegs >= config.effectiveMaxLegs) {
-            return HedgeBasketDecision.Skip("Max hedge legs (${config.effectiveMaxLegs}) reached.")
+            return HedgeBasketDecision.Skip("Max hedge legs (${config.formatMaxLegsLabel()}) reached.")
         }
 
-        // 3. Check spread spike protection
+        // 3. Check max open positions limit (when > 0)
+        if (config.maxOpenPositions > 0 && basket.totalAccountOpenPositions >= config.maxOpenPositions) {
+            return HedgeBasketDecision.Skip("Max open positions (${config.maxOpenPositions}) reached.")
+        }
+
+        // 4. Check spread spike protection
         if (!basket.spreadSafe) {
             return HedgeBasketDecision.Skip("Spread ${String.format(Locale.US, "%.0f", basket.spreadPoints)} pts exceeds max ${String.format(Locale.US, "%.0f", config.maxAllowedSpreadPts)} pts.")
         }
 
-        // 4. Check next lot sizing ceiling
-        if (basket.nextLotSize < HedgeBotDefaults.MIN_LOT) {
+        // 5. Check next lot sizing ceiling
+        if (basket.nextLotSize + 1e-9 < minLot) {
             return HedgeBasketDecision.Skip("Max total basket lots (${String.format(Locale.US, "%.2f", config.maxTotalBasketLots)}) reached.")
         }
 
-        // 5. Evaluate adverse trigger price
+        // 6. Guard against duplicate hedge leg opening
+        val nextLegNumber = basket.totalLegs + 1
+        val uniqueLegId = "${basket.basketId}-L${nextLegNumber}"
+        val expectedIdemKey = "HB-LEG-$uniqueLegId"
+        val duplicateExists = basket.legs.any { leg ->
+            leg.idempotencyKey == expectedIdemKey ||
+                leg.brokerResponse.contains(uniqueLegId, ignoreCase = true)
+        }
+        if (duplicateExists) {
+            return HedgeBasketDecision.Skip("Hedge Leg $nextLegNumber ($uniqueLegId) already exists.")
+        }
+
+        // 7. Evaluate adverse trigger price
         val triggerPrice = basket.nextTriggerPrice ?: return HedgeBasketDecision.None
         val nextDir = basket.nextDirection ?: return HedgeBasketDecision.None
         val hit = if (nextDir == "SELL") bid <= triggerPrice else ask >= triggerPrice
@@ -283,7 +342,9 @@ object HedgeBotEngine {
             direction = nextDir,
             lotSize = basket.nextLotSize,
             triggerPrice = triggerPrice,
-            reason = "Adverse move hit ${config.formatTriggerLabel()} trigger @ ${String.format(Locale.US, "%.2f", triggerPrice)}"
+            reason = "Leg $nextLegNumber ($uniqueLegId) · adverse move hit ${config.formatTriggerLabel()} trigger @ ${String.format(Locale.US, "%.2f", triggerPrice)}",
+            legNumber = nextLegNumber,
+            uniqueLegId = uniqueLegId
         )
     }
 
@@ -323,6 +384,10 @@ object HedgeBotEngine {
             return HedgeEditValidation.Blocked("Magic Number must be a positive integer (e.g., 202602).")
         }
 
+        if (proposed.maxOpenPositions < 0) {
+            return HedgeEditValidation.Blocked("Max Open Positions must be 0 (unlimited) or a positive integer.")
+        }
+
         // Lock Symbol & Magic Number while a basket is open so hedges are never orphaned
         if (activeBasket != null) {
             if (!InstrumentSymbolResolver.isSameInstrument(oldConfig.symbol, proposed.symbol)) {
@@ -333,7 +398,7 @@ object HedgeBotEngine {
             }
         }
 
-        // Safe clamping to confirmed default ceilings (2.0x max ratio & 0.50 lot ceiling)
+        // Safe clamping to configurable broker-level ceilings
         val clampedRatio = proposed.customLotRatio.coerceIn(1.0, HedgeBotDefaults.DEFAULT_MAX_RATIO_CEILING)
         val clampedMaxLots = snapLotToStep(
             proposed.maxTotalBasketLots.coerceIn(HedgeBotDefaults.MIN_LOT, HedgeBotDefaults.DEFAULT_MAX_TOTAL_LOTS_CEILING),
@@ -343,9 +408,14 @@ object HedgeBotEngine {
             symbol = proposed.symbol.trim().uppercase(Locale.US).ifBlank { oldConfig.symbol },
             customLotRatio = round(clampedRatio * 100.0) / 100.0,
             maxTotalBasketLots = clampedMaxLots,
+            maxOpenPositions = proposed.maxOpenPositions.coerceAtLeast(0),
             maxHedgeLegs = when (proposed.hedgeMode) {
                 HedgeBotMode.DEFENSIVE_LOCK -> 2
-                HedgeBotMode.ZONE_RECOVERY -> proposed.maxHedgeLegs.coerceIn(2, 10)
+                HedgeBotMode.ZONE_RECOVERY -> if (proposed.maxHedgeLegs <= HedgeBotDefaults.UNLIMITED_LEGS_VALUE) {
+                    HedgeBotDefaults.UNLIMITED_LEGS_VALUE
+                } else {
+                    proposed.maxHedgeLegs.coerceAtLeast(2)
+                }
             },
             basketMaxLossUsd = abs(proposed.basketMaxLossUsd),
             lastUpdatedEpochMs = System.currentTimeMillis()
@@ -432,7 +502,9 @@ object HedgeBotEngine {
         old.hedgeTriggerDistance != updated.hedgeTriggerDistance || old.triggerUnit != updated.triggerUnit ->
             "Hedge Trigger updated: ${old.formatTriggerLabel()} → ${updated.formatTriggerLabel()}"
         old.maxHedgeLegs != updated.maxHedgeLegs ->
-            "Max Hedge Legs updated: ${old.maxHedgeLegs} → ${updated.maxHedgeLegs}"
+            "Max Hedge Legs updated: ${old.formatMaxLegsLabel()} → ${updated.formatMaxLegsLabel()}"
+        old.maxOpenPositions != updated.maxOpenPositions ->
+            "Max Open Positions: ${if (updated.maxOpenPositions <= 0) "Unlimited" else updated.maxOpenPositions.toString()}"
         old.basketTpUsd != updated.basketTpUsd ->
             "Basket TP updated: $${String.format(Locale.US, "%.2f", old.basketTpUsd)} → $${String.format(Locale.US, "%.2f", updated.basketTpUsd)}"
         old.basketMaxLossUsd != updated.basketMaxLossUsd ->

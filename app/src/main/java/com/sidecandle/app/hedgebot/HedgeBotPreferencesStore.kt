@@ -68,6 +68,7 @@ class HedgeBotPreferencesStore(private val context: Context) {
         put("customLotRatio", c.customLotRatio)
         put("lotBasis", c.lotBasis.name)
         put("maxTotalBasketLots", c.maxTotalBasketLots)
+        put("maxOpenPositions", c.maxOpenPositions)
         put("maxAllowedSpreadPts", c.maxAllowedSpreadPts)
         put("autoDetectManualOrder", c.autoDetectManualOrder)
         put("manualOrderFilter", c.manualOrderFilter.name)
@@ -82,6 +83,8 @@ class HedgeBotPreferencesStore(private val context: Context) {
         if (raw.isNullOrBlank()) return null
         return runCatching {
             val o = JSONObject(raw)
+            val rawMaxLegs = o.optInt("maxHedgeLegs", HedgeBotDefaults.DEFAULT_MAX_HEDGE_LEGS)
+            val safeMaxLegs = if (rawMaxLegs <= 0) HedgeBotDefaults.UNLIMITED_LEGS_VALUE else rawMaxLegs.coerceAtLeast(2)
             HedgeBotConfig(
                 isEnabled = o.optBoolean("isEnabled", false),
                 pauseUntilUtcMs = if (o.has("pauseUntilUtcMs") && !o.isNull("pauseUntilUtcMs")) o.getLong("pauseUntilUtcMs") else null,
@@ -92,13 +95,17 @@ class HedgeBotPreferencesStore(private val context: Context) {
                 hedgeTriggerDistance = o.optDouble("hedgeTriggerDistance", 250.0).takeIf { it.isFinite() && it > 0.0 } ?: 250.0,
                 triggerUnit = HedgeTriggerUnit.fromRaw(o.optString("triggerUnit")),
                 anchorMode = HedgeAnchorMode.fromRaw(o.optString("anchorMode")),
-                maxHedgeLegs = o.optInt("maxHedgeLegs", 4).coerceIn(2, 10),
+                maxHedgeLegs = safeMaxLegs,
                 basketTpUsd = o.optDouble("basketTpUsd", 5.0).takeIf { it.isFinite() && it > 0.0 } ?: 5.0,
                 basketMaxLossUsd = o.optDouble("basketMaxLossUsd", 100.0).takeIf { it.isFinite() && it > 0.0 } ?: 100.0,
                 lotRatioPreset = HedgeLotRatioPreset.fromRaw(o.optString("lotRatioPreset")),
-                customLotRatio = o.optDouble("customLotRatio", 1.25).coerceIn(1.0, HedgeBotDefaults.DEFAULT_MAX_RATIO_CEILING),
+                customLotRatio = o.optDouble("customLotRatio", HedgeBotDefaults.DEFAULT_LOT_MULTIPLIER)
+                    .coerceIn(1.0, HedgeBotDefaults.DEFAULT_MAX_RATIO_CEILING),
                 lotBasis = HedgeLotBasis.fromRaw(o.optString("lotBasis")),
-                maxTotalBasketLots = o.optDouble("maxTotalBasketLots", 0.50).coerceIn(0.01, HedgeBotDefaults.DEFAULT_MAX_TOTAL_LOTS_CEILING),
+                maxTotalBasketLots = o.optDouble("maxTotalBasketLots", HedgeBotDefaults.DEFAULT_MAX_TOTAL_LOTS)
+                    .coerceIn(HedgeBotDefaults.MIN_LOT, HedgeBotDefaults.DEFAULT_MAX_TOTAL_LOTS_CEILING),
+                maxOpenPositions = o.optInt("maxOpenPositions", HedgeBotDefaults.DEFAULT_MAX_OPEN_POSITIONS)
+                    .coerceAtLeast(0),
                 maxAllowedSpreadPts = o.optDouble("maxAllowedSpreadPts", 50.0).takeIf { it.isFinite() && it > 0.0 } ?: 50.0,
                 autoDetectManualOrder = o.optBoolean("autoDetectManualOrder", true),
                 manualOrderFilter = ManualOrderFilter.fromRaw(o.optString("manualOrderFilter")),

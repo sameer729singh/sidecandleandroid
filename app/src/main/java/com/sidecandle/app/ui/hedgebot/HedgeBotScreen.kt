@@ -76,6 +76,7 @@ private data class NumericDialogRequest(
     val title: String,
     val initialValue: String,
     val helper: String,
+    val allowZero: Boolean = false,
     val onApply: (Double) -> Unit
 )
 
@@ -268,7 +269,13 @@ fun HedgeBotScreen(
                         hbState = hbState,
                         onProposeConfig = ::proposeConfigChange,
                         onOpenNumericDialog = { title, initial, helper, onApply ->
-                            numericDialog = NumericDialogRequest(title, initial, helper, onApply)
+                            numericDialog = NumericDialogRequest(
+                                title = title,
+                                initialValue = initial,
+                                helper = helper,
+                                allowZero = title.contains("Unlimited", ignoreCase = true),
+                                onApply = onApply
+                            )
                         },
                         onResetDefaults = onResetDefaults,
                         onSavePreset = onSavePreset,
@@ -279,7 +286,8 @@ fun HedgeBotScreen(
                 item(key = "hb_basket") {
                     ActiveBasketSummaryCard(
                         basket = basket,
-                        maxTotalLegs = cfg.effectiveMaxLegs,
+                        maxLegsLabel = cfg.formatMaxLegsLabel(),
+                        lotMultiplier = cfg.effectiveLotRatio,
                         tpTargetUsd = cfg.basketTpUsd,
                         maxLossUsd = cfg.basketMaxLossUsd,
                         unattachedManualPositions = unattachedManualPositions,
@@ -430,6 +438,7 @@ fun HedgeBotScreen(
             title = req.title,
             initialValue = req.initialValue,
             helperText = req.helper,
+            allowZero = req.allowZero,
             onDismiss = { numericDialog = null },
             onConfirm = { value ->
                 numericDialog = null
@@ -462,7 +471,8 @@ fun HedgeBotScreen(
 @Composable
 private fun ActiveBasketSummaryCard(
     basket: HedgeActiveBasket?,
-    maxTotalLegs: Int,
+    maxLegsLabel: String,
+    lotMultiplier: Double,
     tpTargetUsd: Double,
     maxLossUsd: Double,
     unattachedManualPositions: List<BrokerPositionEntity>,
@@ -483,7 +493,7 @@ private fun ActiveBasketSummaryCard(
         ) {
             if (basket == null) {
                 Text(
-                    text = "Active Basket (0 / $maxTotalLegs Legs)",
+                    text = "Active Basket (0 / $maxLegsLabel Legs · ${String.format(Locale.US, "%.2f", lotMultiplier)}x)",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = HbInkPrimary
@@ -554,7 +564,7 @@ private fun ActiveBasketSummaryCard(
                 ) {
                     Column {
                         Text(
-                            text = "Active Basket (${basket.totalLegs} / $maxTotalLegs Legs · ${basket.manualCount} Manual + ${basket.botCount} Bot)",
+                            text = "Active Basket (Leg ${basket.currentLegNumber} / $maxLegsLabel · ${basket.manualCount} Manual + ${basket.botCount} Bot)",
                             style = MaterialTheme.typography.titleSmall.tabular(),
                             fontWeight = FontWeight.Bold,
                             color = HbInkPrimary
@@ -571,6 +581,63 @@ private fun ActiveBasketSummaryCard(
                         fontWeight = FontWeight.Bold,
                         color = pnlColor
                     )
+                }
+
+                // Multi-leg Basket Metrics Summary
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = HbElevated,
+                    border = BorderStroke(1.dp, HbHairline)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(
+                                text = "Original Lot: ${String.format(Locale.US, "%.2f", basket.originalLotSize)}",
+                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                color = HbInkSecondary
+                            )
+                            Text(
+                                text = "Multiplier: ${String.format(Locale.US, "%.2f", lotMultiplier)}x",
+                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                color = HbEmerald,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(
+                                text = "Total Open Lot: ${String.format(Locale.US, "%.2f", basket.totalOpenLots)}",
+                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                color = HbInkSecondary
+                            )
+                            Text(
+                                text = "Active Positions: ${basket.totalLegs}",
+                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                color = HbInkSecondary
+                            )
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(
+                                text = "Current Leg: #${basket.currentLegNumber} / $maxLegsLabel",
+                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                color = HbInkSecondary
+                            )
+                            Text(
+                                text = if (basket.nextLotSize > 0.0 && basket.nextDirection != null) {
+                                    "Next: ${basket.nextDirection} ${String.format(Locale.US, "%.2f", basket.nextLotSize)}"
+                                } else {
+                                    "Next: Capped"
+                                },
+                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                color = HbAmber,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
 
                 // Dual TP / Max Loss progress bars

@@ -198,24 +198,31 @@ internal fun HedgeBotSettingsCard(
 
                 HedgeStepperTile(
                     label = "Max Hedge Legs",
-                    valueDisplay = "${cfg.maxHedgeLegs} (+1)",
+                    valueDisplay = if (cfg.isUnlimitedLegs) "∞ (Unlim.)" else cfg.formatMaxLegsLabel(),
                     testTagPrefix = "hb_max_legs",
                     onDecrement = {
-                        val next = (cfg.maxHedgeLegs - 1).coerceAtLeast(1)
-                        onProposeConfig(cfg.copy(maxHedgeLegs = next), "Max Hedge Legs → $next")
+                        val next = when {
+                            cfg.isUnlimitedLegs -> HedgeBotDefaults.DEFAULT_MAX_HEDGE_LEGS
+                            cfg.maxHedgeLegs <= 2 -> HedgeBotDefaults.UNLIMITED_LEGS_VALUE
+                            else -> cfg.maxHedgeLegs - 1
+                        }
+                        val label = if (next == 0) "∞ (Unlimited)" else next.toString()
+                        onProposeConfig(cfg.copy(maxHedgeLegs = next), "Max Hedge Legs → $label")
                     },
                     onIncrement = {
-                        val next = (cfg.maxHedgeLegs + 1).coerceAtMost(8)
+                        val next = if (cfg.isUnlimitedLegs) 2 else cfg.maxHedgeLegs + 1
                         onProposeConfig(cfg.copy(maxHedgeLegs = next), "Max Hedge Legs → $next")
                     },
                     onValueClick = {
                         onOpenNumericDialog(
-                            "Max Hedge Legs (Bots)",
+                            "Max Hedge Legs (0 = Unlimited)",
                             cfg.maxHedgeLegs.toString(),
-                            "Bot hedge legs after Leg 1 (1 to 8). Total legs = value + 1."
+                            "Total legs including Leg 1. Enter 0 for unlimited (subject to broker limits & margin) or 2+."
                         ) { v ->
-                            val next = v.toInt().coerceIn(1, 8)
-                            onProposeConfig(cfg.copy(maxHedgeLegs = next), "Max Hedge Legs → $next")
+                            val raw = v.toInt()
+                            val next = if (raw <= 0) 0 else raw.coerceAtLeast(2)
+                            val label = if (next == 0) "∞ (Unlimited)" else next.toString()
+                            onProposeConfig(cfg.copy(maxHedgeLegs = next), "Max Hedge Legs → $label")
                         }
                     },
                     modifier = Modifier.weight(1f)
@@ -492,26 +499,50 @@ internal fun HedgeBotSettingsCard(
                         }
                     )
 
-                    // Max Total Basket Lots + Max Spread + Magic Number row
+                    // Max Total Basket Lots + Max Open Positions + Max Spread + Magic Number rows
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         HedgeCompactEditField(
-                            label = "Max Lots (≤0.50)",
+                            label = "Max Lots (≤${HedgeBotDefaults.DEFAULT_MAX_TOTAL_LOTS_CEILING.toInt()})",
                             value = String.format(Locale.US, "%.2f", cfg.maxTotalBasketLots),
                             onClick = {
                                 onOpenNumericDialog(
                                     "Max Total Basket Lots",
                                     String.format(Locale.US, "%.2f", cfg.maxTotalBasketLots),
-                                    "Safety ceiling: ${HedgeBotDefaults.DEFAULT_MAX_TOTAL_LOTS_CEILING} lots."
+                                    "Broker ceiling: ${HedgeBotDefaults.DEFAULT_MAX_TOTAL_LOTS_CEILING} lots."
                                 ) { v ->
-                                    val capped = v.coerceIn(0.01, HedgeBotDefaults.DEFAULT_MAX_TOTAL_LOTS_CEILING)
+                                    val capped = v.coerceIn(HedgeBotDefaults.MIN_LOT, HedgeBotDefaults.DEFAULT_MAX_TOTAL_LOTS_CEILING)
                                     onProposeConfig(cfg.copy(maxTotalBasketLots = capped), "Max Basket Lots → ${String.format(Locale.US, "%.2f", capped)}")
                                 }
                             },
                             modifier = Modifier.weight(1f)
                         )
+                        HedgeCompactEditField(
+                            label = "Max Open Pos",
+                            value = if (cfg.maxOpenPositions <= 0) "∞" else cfg.maxOpenPositions.toString(),
+                            onClick = {
+                                onOpenNumericDialog(
+                                    "Max Open Positions (0 = Unlimited)",
+                                    cfg.maxOpenPositions.toString(),
+                                    "Blocks new hedge legs when total open positions reach this limit."
+                                ) { v ->
+                                    val next = v.toInt().coerceAtLeast(0)
+                                    onProposeConfig(
+                                        cfg.copy(maxOpenPositions = next),
+                                        "Max Open Positions → ${if (next == 0) "Unlimited" else next}"
+                                    )
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         HedgeCompactEditField(
                             label = "Max Spread (pts)",
                             value = cfg.maxAllowedSpreadPts.toInt().toString(),

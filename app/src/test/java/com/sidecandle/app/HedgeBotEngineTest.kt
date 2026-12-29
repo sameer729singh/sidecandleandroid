@@ -70,23 +70,29 @@ class HedgeBotEngineTest {
     }
 
     @Test
-    fun `computeNextHedgeLot enforces 2_0x ratio ceiling and 0_50 total lot ceiling`() {
-        val cfg = HedgeBotConfig(
-            lotRatioPreset = HedgeLotRatioPreset.CUSTOM,
-            customLotRatio = 5.0, // Should clamp to 2.0x
-            lotBasis = HedgeLotBasis.PREVIOUS_LEG,
-            maxTotalBasketLots = HedgeBotDefaults.DEFAULT_MAX_TOTAL_LOTS_CEILING
-        )
-        val leg2 = HedgeBotEngine.computeNextHedgeLot(cfg, leg1Lot = 0.05, latestLegLot = 0.05, currentTotalLots = 0.05)
-        assertEquals(0.10, leg2, 0.0001)
+    fun `computeNextHedgeLot uses default 2_0x multiplier and respects total lot cap`() {
+        val defaults = HedgeBotEngine.buildSafeDefaults("XAUUSD")
+        assertEquals(2.0, defaults.effectiveLotRatio, 0.0001)
+        assertEquals(5, defaults.maxHedgeLegs)
+        assertEquals(HedgeLotBasis.PREVIOUS_LEG, defaults.lotBasis)
 
-        // Near 0.50 ceiling: remaining 0.03 should cap next lot to 0.03
-        val capped = HedgeBotEngine.computeNextHedgeLot(cfg, leg1Lot = 0.10, latestLegLot = 0.20, currentTotalLots = 0.47)
+        // Prompt examples: 0.01 -> 0.02, 0.02 -> 0.04, 0.05 -> 0.10, 0.10 -> 0.20
+        assertEquals(0.02, HedgeBotEngine.computeNextHedgeLot(defaults, 0.01, 0.01, 0.01), 0.0001)
+        assertEquals(0.04, HedgeBotEngine.computeNextHedgeLot(defaults, 0.02, 0.02, 0.02), 0.0001)
+        assertEquals(0.10, HedgeBotEngine.computeNextHedgeLot(defaults, 0.05, 0.05, 0.05), 0.0001)
+        assertEquals(0.20, HedgeBotEngine.computeNextHedgeLot(defaults, 0.10, 0.10, 0.10), 0.0001)
+
+        // Total lot cap clamping
+        val cappedCfg = defaults.copy(maxTotalBasketLots = 0.50)
+        val capped = HedgeBotEngine.computeNextHedgeLot(cappedCfg, leg1Lot = 0.10, latestLegLot = 0.20, currentTotalLots = 0.47)
         assertEquals(0.03, capped, 0.0001)
 
-        // At ceiling: returns 0.0
-        val blocked = HedgeBotEngine.computeNextHedgeLot(cfg, leg1Lot = 0.10, latestLegLot = 0.20, currentTotalLots = 0.50)
+        val blocked = HedgeBotEngine.computeNextHedgeLot(cappedCfg, leg1Lot = 0.10, latestLegLot = 0.20, currentTotalLots = 0.50)
         assertEquals(0.0, blocked, 0.0001)
+
+        // Custom multiplier above 2.0x supported up to broker ceiling (10.0x)
+        val customCfg = defaults.copy(lotRatioPreset = HedgeLotRatioPreset.CUSTOM, customLotRatio = 2.5, maxTotalBasketLots = 5.0)
+        assertEquals(0.25, HedgeBotEngine.computeNextHedgeLot(customCfg, 0.10, 0.10, 0.10), 0.0001)
     }
 
     @Test
@@ -100,30 +106,124 @@ class HedgeBotEngineTest {
     }
 
     @Test
-    fun `evaluateBasketAction opens opposite hedge leg on adverse move and respects spread guard`() {
+    fun `evaluateBasketAction opens opposite hedge leg at 2x multiplier and respects spread guard`() {
         val cfg = HedgeBotConfig(
             isEnabled = true,
             symbol = "XAUUSD",
             hedgeTriggerDistance = 250.0, // $2.50
             triggerUnit = HedgeTriggerUnit.POINTS,
             anchorMode = HedgeAnchorMode.LATEST_LEG,
-            maxHedgeLegs = 4,
+            maxHedgeLegs = 5,
             maxAllowedSpreadPts = 40.0
         )
         val leg1 = samplePosition(1, "BUY", 0.01, 2650.00, origin = "MANUAL", magicNumber = 0)
         val basketNormalSpread = HedgeBotEngine.buildActiveBasket(cfg, listOf(leg1), currentSpreadPoints = 20.0)!!
 
-        // Price moved adversely to 2647.20 (down $2.80 >= $2.50)
+        // Price moved adversely to 2647.20 (down $2.80 >= $2.50) -> SELL Leg 2 at 0.02 lots
         val decision = HedgeBotEngine.evaluateBasketAction(cfg, basketNormalSpread, bid = 2647.20, ask = 2647.40, nowEpochMs = 10_000L)
         assertTrue(decision is HedgeBasketDecision.OpenHedgeLeg)
         val open = decision as HedgeBasketDecision.OpenHedgeLeg
         assertEquals("SELL", open.direction)
-        assertEquals(0.01, open.lotSize, 0.0001)
+        assertEquals(0.02, open.lotSize, 0.0001)
+        assertEquals(2, open.legNumber)
+        assertEquals("HB-100001-L2", open.uniqueLegId)
 
         // Wide spread blocks hedge opening
         val basketWideSpread = HedgeBotEngine.buildActiveBasket(cfg, listOf(leg1), currentSpreadPoints = 80.0)!!
         val skipped = HedgeBotEngine.evaluateBasketAction(cfg, basketWideSpread, bid = 2647.20, ask = 2648.00, nowEpochMs = 10_000L)
         assertTrue(skipped is HedgeBasketDecision.Skip)
+    }
+
+    @Test
+    fun `multi leg progression doubles each leg from 0_01 through 0_16 and supports unlimited legs`() {
+        val cfg = HedgeBotEngine.buildSafeDefaults("XAUUSD").copy(
+            isEnabled = true,
+            hedgeTriggerDistance = 250.0,
+            triggerUnit = HedgeTriggerUnit.POINTS,
+            anchorMode = HedgeAnchorMode.LATEST_LEG,
+            maxHedgeLegs = 5,
+            maxTotalBasketLots = 2.0,
+            maxOpenPositions = 10
+        )
+
+        val legs = mutableListOf(samplePosition(1, "BUY", 0.01, 2650.00, origin = "MANUAL", magicNumber = 0))
+        val expectedDirs = listOf("SELL", "BUY", "SELL", "BUY")
+        val expectedLots = listOf(0.02, 0.04, 0.08, 0.16)
+        val triggerBids = listOf(2647.40, 2650.00, 2647.40, 2650.00)
+        val triggerAsks = listOf(2647.60, 2650.20, 2647.60, 2650.20)
+
+        for (step in expectedDirs.indices) {
+            val basket = requireNotNull(HedgeBotEngine.buildActiveBasket(cfg, legs, currentSpreadPoints = 20.0))
+            assertEquals(0.01, basket.originalLotSize, 0.0001)
+            assertEquals(step + 1, basket.currentLegNumber)
+            val decision = HedgeBotEngine.evaluateBasketAction(cfg, basket, bid = triggerBids[step], ask = triggerAsks[step])
+            assertTrue("Expected OpenHedgeLeg at step ${step + 2}", decision is HedgeBasketDecision.OpenHedgeLeg)
+            val open = decision as HedgeBasketDecision.OpenHedgeLeg
+            assertEquals(expectedDirs[step], open.direction)
+            assertEquals(expectedLots[step], open.lotSize, 0.0001)
+            assertEquals(step + 2, open.legNumber)
+            assertEquals("HB-100001-L${step + 2}", open.uniqueLegId)
+
+            legs += samplePosition(
+                id = (step + 2).toLong(),
+                direction = open.direction,
+                lotSize = open.lotSize,
+                entryPrice = if (open.direction == "SELL") triggerBids[step] else triggerAsks[step],
+                origin = "BOT",
+                magicNumber = cfg.magicNumber
+            ).copy(idempotencyKey = "HB-LEG-${open.uniqueLegId}")
+        }
+
+        // At 5 legs (0.01+0.02+0.04+0.08+0.16 = 0.31), default maxHedgeLegs=5 stops further entries
+        val fullBasket = requireNotNull(HedgeBotEngine.buildActiveBasket(cfg, legs, currentSpreadPoints = 20.0))
+        assertEquals(0.31, fullBasket.totalOpenLots, 0.0001)
+        assertEquals(5, fullBasket.totalLegs)
+        assertEquals(0.01, fullBasket.originalLotSize, 0.0001)
+        assertTrue(HedgeBotEngine.evaluateBasketAction(cfg, fullBasket, bid = 2640.0, ask = 2640.2) is HedgeBasketDecision.Skip)
+
+        // With Unlimited legs (maxHedgeLegs = 0), Leg 6 opens at 0.32 lots
+        val unlimitedCfg = cfg.copy(maxHedgeLegs = 0)
+        val unlimBasket = requireNotNull(HedgeBotEngine.buildActiveBasket(unlimitedCfg, legs, currentSpreadPoints = 20.0))
+        val leg6 = HedgeBotEngine.evaluateBasketAction(unlimitedCfg, unlimBasket, bid = 2647.40, ask = 2647.60)
+        assertTrue(leg6 is HedgeBasketDecision.OpenHedgeLeg)
+        assertEquals(0.32, (leg6 as HedgeBasketDecision.OpenHedgeLeg).lotSize, 0.0001)
+        assertEquals("HB-100001-L6", leg6.uniqueLegId)
+    }
+
+    @Test
+    fun `duplicate leg id and maxOpenPositions and broker volume step are enforced`() {
+        val cfg = HedgeBotEngine.buildSafeDefaults("XAUUSD").copy(
+            isEnabled = true,
+            maxHedgeLegs = 5,
+            maxOpenPositions = 2
+        )
+        val leg1 = samplePosition(1, "BUY", 0.01, 2650.00, origin = "MANUAL", magicNumber = 0)
+        val unrelated = samplePosition(99, "BUY", 0.01, 1.0850, basketId = null, origin = "MANUAL", magicNumber = 0)
+            .copy(symbol = "EURUSD")
+
+        // Max open positions (2 total across account) blocks opening hedge leg 2
+        val blockedByPos = HedgeBotEngine.buildActiveBasket(cfg, listOf(leg1, unrelated), currentSpreadPoints = 15.0)!!
+        val posDecision = HedgeBotEngine.evaluateBasketAction(cfg, blockedByPos, bid = 2647.0, ask = 2647.2)
+        assertTrue(posDecision is HedgeBasketDecision.Skip)
+
+        // Broker volume step normalization (step=0.05, min=0.05, max=0.15)
+        val spec = com.sidecandle.app.hedgebot.BrokerVolumeSpec(minLot = 0.05, maxLot = 0.15, step = 0.05)
+        val nextStepped = HedgeBotEngine.computeNextHedgeLot(
+            config = cfg.copy(maxTotalBasketLots = 5.0),
+            leg1Lot = 0.06,
+            latestLegLot = 0.06,
+            currentTotalLots = 0.06,
+            volumeSpec = spec
+        )
+        assertEquals(0.10, nextStepped, 0.0001)
+
+        // Duplicate leg id already present in basket blocks reopening the same leg
+        val dupLeg = samplePosition(2, "SELL", 0.02, 2647.40, origin = "BOT", magicNumber = cfg.magicNumber)
+            .copy(idempotencyKey = "HB-LEG-HB-100001-L2")
+        val dupBasket = HedgeBotEngine.buildActiveBasket(cfg.copy(maxOpenPositions = 10), listOf(leg1), currentSpreadPoints = 15.0)!!
+            .copy(legs = listOf(leg1.copy(brokerResponse = "Filled HB-100001-L2"), dupLeg).take(1))
+        val dupDecision = HedgeBotEngine.evaluateBasketAction(cfg.copy(maxOpenPositions = 10), dupBasket, bid = 2647.0, ask = 2647.2)
+        assertTrue(dupDecision is HedgeBasketDecision.Skip)
     }
 
     @Test

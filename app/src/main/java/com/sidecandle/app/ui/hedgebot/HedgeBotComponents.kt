@@ -257,7 +257,7 @@ internal fun HedgeBotHeroCard(
 
             // Metadata line
             Text(
-                text = "${cfg.symbol} · ${cfg.timeframe} · ${cfg.formatTriggerLabel()} · Max ${cfg.effectiveMaxLegs} legs · Magic #${cfg.magicNumber}",
+                text = "${cfg.symbol} · ${cfg.timeframe} · ${cfg.formatTriggerLabel()} · ${String.format(Locale.US, "%.2f", cfg.effectiveLotRatio)}x · Max ${cfg.formatMaxLegsLabel()} legs · Magic #${cfg.magicNumber}",
                 style = MaterialTheme.typography.bodySmall.tabular(),
                 color = HbInkSecondary,
                 maxLines = 1,
@@ -745,6 +745,7 @@ internal fun HedgeNumericEditDialog(
     title: String,
     initialValue: String,
     helperText: String,
+    allowZero: Boolean = false,
     onDismiss: () -> Unit,
     onConfirm: (Double) -> Unit
 ) {
@@ -788,8 +789,9 @@ internal fun HedgeNumericEditDialog(
             Button(
                 onClick = {
                     val parsed = text.trim().toDoubleOrNull()
-                    if (parsed == null || !parsed.isFinite() || parsed <= 0.0) {
-                        error = "Enter a valid number greater than 0."
+                    val invalid = parsed == null || !parsed.isFinite() || (if (allowZero) parsed < 0.0 else parsed <= 0.0)
+                    if (invalid) {
+                        error = if (allowZero) "Enter 0 (unlimited) or a positive number." else "Enter a valid number greater than 0."
                     } else {
                         onConfirm(parsed)
                     }
