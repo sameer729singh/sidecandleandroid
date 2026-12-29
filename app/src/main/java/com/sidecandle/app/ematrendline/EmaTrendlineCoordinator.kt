@@ -481,16 +481,18 @@ class EmaTrendlineCoordinator(
                     "${candidate.reason}$liveNote"
                 )
                 onMessage("200 EMA Bot ${candidate.direction} ${candidate.symbol} @ ${formatPrice(candidate.entryPrice, candidate.symbol)}")
-                runCatching {
-                    onLiveSignalEmitted?.invoke(
-                        "200 EMA Trendline Breakout",
-                        candidate.symbol,
-                        candidate.direction,
-                        candidate.barTimeMs,
-                        candidate.sizing.lotSize,
-                        candidate.initialStopLoss,
-                        candidate.firstTakeProfit
-                    )
+                if (cfg.executionMode == EmaTrendlineExecutionMode.LIVE && st.liveModeConfirmed) {
+                    runCatching {
+                        onLiveSignalEmitted?.invoke(
+                            "200 EMA Trendline Breakout",
+                            candidate.symbol,
+                            candidate.direction,
+                            candidate.barTimeMs,
+                            candidate.sizing.lotSize,
+                            candidate.initialStopLoss,
+                            candidate.firstTakeProfit
+                        )
+                    }
                 }
             }
         } else if (shouldProcessEntry) {

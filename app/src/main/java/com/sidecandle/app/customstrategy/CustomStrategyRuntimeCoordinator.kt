@@ -3,6 +3,7 @@ package com.sidecandle.app.customstrategy
 import com.sidecandle.app.alerts.AlertPriority
 import com.sidecandle.app.alerts.AlertRuntimeCoordinator
 import com.sidecandle.app.alerts.SmartAlertEngine
+import com.sidecandle.app.broker.InstrumentSymbolResolver
 import com.sidecandle.app.data.SideCandleRepository
 import com.sidecandle.app.data.prefs.SideCandlePreferencesRepository
 import com.sidecandle.app.db.BacktestReportEntity
@@ -69,9 +70,13 @@ class CustomStrategyRuntimeCoordinator(
         barDeduplicator.clearForBot(strategyId)
     }
 
-    // Hooks wired by SideCandleContainer to keep unified Paper Account Equity synced with bot results
+    // Hooks wired by SideCandleContainer to keep live broker account equity, open positions, and closes synced
     @Volatile
     var accountBalanceProvider: () -> Double = { 10_000.0 }
+    @Volatile
+    var openPositionsProvider: ((symbolFilter: String?) -> List<BotPositionSnapshot>)? = null
+    @Volatile
+    var onCloseBotPosition: (suspend (positionId: String, symbol: String) -> Result<String>)? = null
     @Volatile
     var onLiveBotSignal: ((strategyName: String, symbol: String, side: String, candleTsMs: Long, lotSize: Double?, sl: Double?, tp: Double?) -> Unit)? = null
     @Volatile
@@ -268,7 +273,7 @@ class CustomStrategyRuntimeCoordinator(
                     it.isEnabled &&
                         !it.isPaused &&
                         StrategyDefaults.parseInstruments(it.instrumentsCsv).any { inst ->
-                            inst.replace("/", "").replace("-", "") == normSym.replace("/", "").replace("-", "")
+                            InstrumentSymbolResolver.isSameInstrument(inst, normSym)
                         }
                 }
                 if (bots.isEmpty()) return@launch
@@ -684,17 +689,6 @@ class CustomStrategyRuntimeCoordinator(
 
                     when (mode) {
                         StrategyExecutionMode.ALERT_ONLY -> {
-                            runCatching {
-                                onLiveBotSignal?.invoke(
-                                    strategy.name,
-                                    actionSym,
-                                    dir,
-                                    nowMillis / 60_000L * 60_000L,
-                                    action.lot,
-                                    action.sl,
-                                    action.tp
-                                )
-                            }
                             alertCoordinator.onCustomStrategySignal(
                                 strategyId = strategy.id,
                                 strategyName = strategy.name,
@@ -738,89 +732,172 @@ class CustomStrategyRuntimeCoordinator(
                     }
                 }
                 BotOrderActionType.CLOSE -> {
-                    val targetId = action.positionId?.toLongOrNull()
-                    val open = repository.getOpenPaperTradesForStrategy(strategy.id)
-                    val match = open.firstOrNull { it.id == targetId || it.id.toString() == action.positionId }
-                    if (match != null) {
-                        val exit = resolveSymbolOrderPrice(match.symbol.uppercase(Locale.US), actionSym, latestPriceBySymbol, actionPrice ?: 0.0)
-                            ?: match.entryPrice
-                        val mult = StrategyBacktester.computePnlMultiplier(match.symbol, match.lotSize)
-                        val pnl = StrategyBacktester.computeTradePnl(match.direction, match.entryPrice, exit, mult)
-                        repository.savePaperTrade(
-                            match.copy(exitPrice = exit, profitLossUsd = pnl, status = "CLOSED", closedAtEpochMs = nowMillis)
-                        )
-                        onBotPaperTradeClosed?.invoke(pnl)
-                        val closeMsg = "Closed ${match.direction} #${match.id} @ ${SmartAlertEngine.formatPrice(exit)} (${String.format(Locale.US, "%+.2f", pnl)} USD)"
-                        repository.appendCustomStrategyLog(
-                            CustomStrategyLogEntity(
-                                strategyId = strategy.id,
-                                strategyName = strategy.name,
-                                level = "INFO",
-                                instrument = match.symbol,
-                                timeframe = timeframe,
-                                signal = "CLOSE",
-                                message = closeMsg,
-                                timestampEpochMs = nowMillis
+                    if (mode == StrategyExecutionMode.LIVE_TRADING && onCloseBotPosition != null) {
+                        val targetRaw = action.positionId.orEmpty().trim()
+                        val livePos = openPositionsProvider?.invoke(null).orEmpty()
+                            .firstOrNull { pos ->
+                                pos.id == targetRaw &&
+                                    StrategyDefaults.parseInstruments(strategy.instrumentsCsv).any { inst ->
+                                        InstrumentSymbolResolver.isSameInstrument(inst, pos.symbol)
+                                    }
+                            }
+                        if (livePos != null) {
+                            val closeRes = onCloseBotPosition?.invoke(livePos.id, livePos.symbol)
+                            val closeMsg = closeRes?.getOrNull()
+                                ?: "Failed to close Exness #${livePos.id}: ${closeRes?.exceptionOrNull()?.message ?: "unknown error"}"
+                            repository.appendCustomStrategyLog(
+                                CustomStrategyLogEntity(
+                                    strategyId = strategy.id,
+                                    strategyName = strategy.name,
+                                    level = if (closeRes?.isSuccess == true) "INFO" else "WARN",
+                                    instrument = livePos.symbol,
+                                    timeframe = timeframe,
+                                    signal = "CLOSE",
+                                    message = closeMsg,
+                                    timestampEpochMs = nowMillis
+                                )
                             )
-                        )
-                        if (strategy.notifyOnTradeFill) {
-                            alertCoordinator.onBotTradeEvent(
-                                strategyId = strategy.id,
-                                strategyName = strategy.name,
-                                eventKind = "CLOSED",
-                                symbol = match.symbol,
-                                timeframe = displayTimeframe,
-                                direction = match.direction,
-                                price = exit,
-                                detail = closeMsg,
-                                priority = AlertPriority.MEDIUM
+                            if (closeRes?.isSuccess == true && strategy.notifyOnTradeFill) {
+                                alertCoordinator.onBotTradeEvent(
+                                    strategyId = strategy.id,
+                                    strategyName = strategy.name,
+                                    eventKind = "CLOSED",
+                                    symbol = livePos.symbol,
+                                    timeframe = displayTimeframe,
+                                    direction = livePos.direction,
+                                    price = actionPrice ?: livePos.entryPrice,
+                                    detail = closeMsg,
+                                    priority = AlertPriority.MEDIUM
+                                )
+                            }
+                        }
+                    } else {
+                        val targetId = action.positionId?.toLongOrNull()
+                        val open = repository.getOpenPaperTradesForStrategy(strategy.id)
+                        val match = open.firstOrNull { it.id == targetId || it.id.toString() == action.positionId }
+                        if (match != null) {
+                            val exit = resolveSymbolOrderPrice(match.symbol.uppercase(Locale.US), actionSym, latestPriceBySymbol, actionPrice ?: 0.0)
+                                ?: match.entryPrice
+                            val mult = StrategyBacktester.computePnlMultiplier(match.symbol, match.lotSize)
+                            val pnl = StrategyBacktester.computeTradePnl(match.direction, match.entryPrice, exit, mult)
+                            repository.savePaperTrade(
+                                match.copy(exitPrice = exit, profitLossUsd = pnl, status = "CLOSED", closedAtEpochMs = nowMillis)
                             )
+                            onBotPaperTradeClosed?.invoke(pnl)
+                            val closeMsg = "Closed ${match.direction} #${match.id} @ ${SmartAlertEngine.formatPrice(exit)} (${String.format(Locale.US, "%+.2f", pnl)} USD)"
+                            repository.appendCustomStrategyLog(
+                                CustomStrategyLogEntity(
+                                    strategyId = strategy.id,
+                                    strategyName = strategy.name,
+                                    level = "INFO",
+                                    instrument = match.symbol,
+                                    timeframe = timeframe,
+                                    signal = "CLOSE",
+                                    message = closeMsg,
+                                    timestampEpochMs = nowMillis
+                                )
+                            )
+                            if (strategy.notifyOnTradeFill) {
+                                alertCoordinator.onBotTradeEvent(
+                                    strategyId = strategy.id,
+                                    strategyName = strategy.name,
+                                    eventKind = "CLOSED",
+                                    symbol = match.symbol,
+                                    timeframe = displayTimeframe,
+                                    direction = match.direction,
+                                    price = exit,
+                                    detail = closeMsg,
+                                    priority = AlertPriority.MEDIUM
+                                )
+                            }
                         }
                     }
                 }
                 BotOrderActionType.CLOSE_ALL -> {
                     val filterSym = action.symbol.trim().uppercase(Locale.US)
-                    val open = repository.getOpenPaperTradesForStrategy(strategy.id)
-                        .filter { filterSym.isEmpty() || it.symbol.equals(filterSym, ignoreCase = true) }
-                    var totalClosedPnl = 0.0
-                    open.forEach { t ->
-                        val exit = resolveSymbolOrderPrice(t.symbol.uppercase(Locale.US), actionSym, latestPriceBySymbol, actionPrice ?: 0.0)
-                            ?: t.entryPrice
-                        val mult = StrategyBacktester.computePnlMultiplier(t.symbol, t.lotSize)
-                        val pnl = StrategyBacktester.computeTradePnl(t.direction, t.entryPrice, exit, mult)
-                        repository.savePaperTrade(
-                            t.copy(exitPrice = exit, profitLossUsd = pnl, status = "CLOSED", closedAtEpochMs = nowMillis)
-                        )
-                        totalClosedPnl += pnl
-                    }
-                    if (open.isNotEmpty()) {
-                        onBotPaperTradeClosed?.invoke(totalClosedPnl)
-                        val msg = "Bot closed ${open.size} open paper position(s) (${String.format(Locale.US, "%+.2f", totalClosedPnl)} USD)."
-                        repository.appendCustomStrategyLog(
-                            CustomStrategyLogEntity(
-                                strategyId = strategy.id,
-                                strategyName = strategy.name,
-                                level = "INFO",
-                                instrument = symbol,
-                                timeframe = timeframe,
-                                signal = "CLOSE_ALL",
-                                message = msg,
-                                timestampEpochMs = nowMillis
+                    if (mode == StrategyExecutionMode.LIVE_TRADING && onCloseBotPosition != null) {
+                        val allowedSyms = StrategyDefaults.parseInstruments(strategy.instrumentsCsv)
+                        val liveOpen = openPositionsProvider?.invoke(filterSym.ifBlank { null }).orEmpty()
+                            .filter { pos ->
+                                filterSym.isNotEmpty() ||
+                                    allowedSyms.any { inst -> InstrumentSymbolResolver.isSameInstrument(inst, pos.symbol) }
+                            }
+                        var closedLive = 0
+                        for (pos in liveOpen) {
+                            val res = onCloseBotPosition?.invoke(pos.id, pos.symbol)
+                            if (res?.isSuccess == true) closedLive++
+                        }
+                        if (liveOpen.isNotEmpty()) {
+                            val msg = "Bot requested close for ${liveOpen.size} Exness position(s); closed $closedLive."
+                            repository.appendCustomStrategyLog(
+                                CustomStrategyLogEntity(
+                                    strategyId = strategy.id,
+                                    strategyName = strategy.name,
+                                    level = if (closedLive == liveOpen.size) "INFO" else "WARN",
+                                    instrument = filterSym.ifBlank { symbol },
+                                    timeframe = timeframe,
+                                    signal = "CLOSE_ALL",
+                                    message = msg,
+                                    timestampEpochMs = nowMillis
+                                )
                             )
-                        )
-                        if (strategy.notifyOnTradeFill) {
-                            val eventPrice = actionPrice ?: latestPrice
-                            alertCoordinator.onBotTradeEvent(
-                                strategyId = strategy.id,
-                                strategyName = strategy.name,
-                                eventKind = "CLOSED",
-                                symbol = symbol,
-                                timeframe = displayTimeframe,
-                                direction = open.first().direction,
-                                price = eventPrice,
-                                detail = msg,
-                                priority = AlertPriority.MEDIUM
+                            if (closedLive > 0 && strategy.notifyOnTradeFill) {
+                                alertCoordinator.onBotTradeEvent(
+                                    strategyId = strategy.id,
+                                    strategyName = strategy.name,
+                                    eventKind = "CLOSED",
+                                    symbol = filterSym.ifBlank { symbol },
+                                    timeframe = displayTimeframe,
+                                    direction = liveOpen.first().direction,
+                                    price = actionPrice ?: latestPrice,
+                                    detail = msg,
+                                    priority = AlertPriority.MEDIUM
+                                )
+                            }
+                        }
+                    } else {
+                        val open = repository.getOpenPaperTradesForStrategy(strategy.id)
+                            .filter { filterSym.isEmpty() || InstrumentSymbolResolver.isSameInstrument(it.symbol, filterSym) }
+                        var totalClosedPnl = 0.0
+                        open.forEach { t ->
+                            val exit = resolveSymbolOrderPrice(t.symbol.uppercase(Locale.US), actionSym, latestPriceBySymbol, actionPrice ?: 0.0)
+                                ?: t.entryPrice
+                            val mult = StrategyBacktester.computePnlMultiplier(t.symbol, t.lotSize)
+                            val pnl = StrategyBacktester.computeTradePnl(t.direction, t.entryPrice, exit, mult)
+                            repository.savePaperTrade(
+                                t.copy(exitPrice = exit, profitLossUsd = pnl, status = "CLOSED", closedAtEpochMs = nowMillis)
                             )
+                            totalClosedPnl += pnl
+                        }
+                        if (open.isNotEmpty()) {
+                            onBotPaperTradeClosed?.invoke(totalClosedPnl)
+                            val msg = "Bot closed ${open.size} open paper position(s) (${String.format(Locale.US, "%+.2f", totalClosedPnl)} USD)."
+                            repository.appendCustomStrategyLog(
+                                CustomStrategyLogEntity(
+                                    strategyId = strategy.id,
+                                    strategyName = strategy.name,
+                                    level = "INFO",
+                                    instrument = symbol,
+                                    timeframe = timeframe,
+                                    signal = "CLOSE_ALL",
+                                    message = msg,
+                                    timestampEpochMs = nowMillis
+                                )
+                            )
+                            if (strategy.notifyOnTradeFill) {
+                                val eventPrice = actionPrice ?: latestPrice
+                                alertCoordinator.onBotTradeEvent(
+                                    strategyId = strategy.id,
+                                    strategyName = strategy.name,
+                                    eventKind = "CLOSED",
+                                    symbol = symbol,
+                                    timeframe = displayTimeframe,
+                                    direction = open.first().direction,
+                                    price = eventPrice,
+                                    detail = msg,
+                                    priority = AlertPriority.MEDIUM
+                                )
+                            }
                         }
                     }
                 }
@@ -878,8 +955,15 @@ class CustomStrategyRuntimeCoordinator(
         }
 
         // 3. Max Open Trades check
-        val openTrades = repository.getOpenPaperTradesForStrategy(strategy.id)
-        if (openTrades.size >= strategy.maxOpenTrades.coerceAtLeast(1)) {
+        val liveOpenCount = if (StrategyExecutionMode.fromRaw(strategy.executionMode) == StrategyExecutionMode.LIVE_TRADING && openPositionsProvider != null) {
+            val allowedSyms = StrategyDefaults.parseInstruments(strategy.instrumentsCsv)
+            openPositionsProvider?.invoke(null).orEmpty().count { pos ->
+                allowedSyms.any { inst -> InstrumentSymbolResolver.isSameInstrument(inst, pos.symbol) }
+            }
+        } else {
+            repository.getOpenPaperTradesForStrategy(strategy.id).size
+        }
+        if (liveOpenCount >= strategy.maxOpenTrades.coerceAtLeast(1)) {
             return RiskFirewallVerdict("Risk Firewall rejected order: max open trades (${strategy.maxOpenTrades}) reached.")
         }
 
@@ -927,21 +1011,29 @@ class CustomStrategyRuntimeCoordinator(
         spreadPoints: Double,
         nowMillis: Long
     ): BotExecutionContext {
-        val openPaper = repository.getOpenPaperTradesForStrategy(strategy.id)
-        val posSnapshots = openPaper.map { t ->
-            val curPrice = latestPriceBySymbol[t.symbol.uppercase(Locale.US)] ?: latestPrice.takeIf { it > 0.0 } ?: t.entryPrice
-            val mult = StrategyBacktester.computePnlMultiplier(t.symbol, t.lotSize)
-            val fl = StrategyBacktester.computeTradePnl(t.direction, t.entryPrice, curPrice, mult)
-            BotPositionSnapshot(
-                id = t.id.toString(),
-                symbol = t.symbol,
-                direction = t.direction,
-                lotSize = t.lotSize,
-                entryPrice = t.entryPrice,
-                stopLoss = t.stopLossPrice,
-                takeProfit = t.takeProfitPrice,
-                floatingPnl = fl
-            )
+        val isLiveMode = StrategyExecutionMode.fromRaw(strategy.executionMode) == StrategyExecutionMode.LIVE_TRADING
+        val posSnapshots = if (isLiveMode && openPositionsProvider != null) {
+            val allowedSyms = StrategyDefaults.parseInstruments(strategy.instrumentsCsv)
+            openPositionsProvider?.invoke(null).orEmpty().filter { pos ->
+                allowedSyms.any { inst -> InstrumentSymbolResolver.isSameInstrument(inst, pos.symbol) }
+            }
+        } else {
+            val openPaper = repository.getOpenPaperTradesForStrategy(strategy.id)
+            openPaper.map { t ->
+                val curPrice = latestPriceBySymbol[t.symbol.uppercase(Locale.US)] ?: latestPrice.takeIf { it > 0.0 } ?: t.entryPrice
+                val mult = StrategyBacktester.computePnlMultiplier(t.symbol, t.lotSize)
+                val fl = StrategyBacktester.computeTradePnl(t.direction, t.entryPrice, curPrice, mult)
+                BotPositionSnapshot(
+                    id = t.id.toString(),
+                    symbol = t.symbol,
+                    direction = t.direction,
+                    lotSize = t.lotSize,
+                    entryPrice = t.entryPrice,
+                    stopLoss = t.stopLossPrice,
+                    takeProfit = t.takeProfitPrice,
+                    floatingPnl = fl
+                )
+            }
         }
         val floating = posSnapshots.sumOf { it.floatingPnl }
         val usedMargin = posSnapshots.sumOf { it.lotSize * 200.0 }
@@ -1142,19 +1234,7 @@ class CustomStrategyRuntimeCoordinator(
                 onSignalEmitted?.invoke(strategy.name, out.signal, latestPrice, out.reason)
 
                 when (mode) {
-                    StrategyExecutionMode.ALERT_ONLY -> {
-                        runCatching {
-                            onLiveBotSignal?.invoke(
-                                strategy.name,
-                                symbol,
-                                out.signal,
-                                nowMillis / 60_000L * 60_000L,
-                                strategy.lotSize,
-                                slPrice,
-                                tpPrice
-                            )
-                        }
-                    }
+                    StrategyExecutionMode.ALERT_ONLY -> Unit
                     StrategyExecutionMode.LIVE_TRADING -> {
                         val authorized = handleLiveRiskGateCheck(
                             strategy = strategy,
@@ -1496,7 +1576,8 @@ class CustomStrategyRuntimeCoordinator(
         val todayTrades = tradesSnapshot.filter {
             Instant.ofEpochMilli(it.executedAtEpochMs).atOffset(ZoneOffset.UTC).toLocalDate() == todayUtc
         }
-        val openCount = tradesSnapshot.count { it.status.equals("OPEN", ignoreCase = true) }
+        val openCount = openPositionsProvider?.invoke(null)?.size
+            ?: tradesSnapshot.count { it.status.equals("OPEN", ignoreCase = true) }
         val dailyLoss = todayTrades.mapNotNull { it.profitLossUsd }.filter { it < 0.0 }.sumOf { -it }
 
         // Enforce native RiskManager limits — custom code can NEVER bypass lot size, SL/TP, or trading locks
@@ -1632,9 +1713,8 @@ class CustomStrategyRuntimeCoordinator(
     private fun resolveSpreadPoints(symbol: String, fallback: Double = 12.0): Double {
         val norm = symbol.trim().uppercase(Locale.US)
         latestSpreadBySymbol[norm]?.let { return it }
-        val clean = norm.replace("/", "").replace("-", "")
         latestSpreadBySymbol.entries.firstOrNull { (k, _) ->
-            k.replace("/", "").replace("-", "") == clean
+            InstrumentSymbolResolver.isSameInstrument(k, norm)
         }?.value?.let { return it }
         return fallback
     }
@@ -1646,7 +1726,7 @@ class CustomStrategyRuntimeCoordinator(
         ): Boolean = mode == StrategyExecutionMode.LIVE_TRADING || accountBalanceUsd > 0.0
 
         internal fun buildTickThrottleKey(strategyId: Long, symbol: String): String {
-            val clean = symbol.trim().uppercase(Locale.US).replace("/", "").replace("-", "")
+            val clean = InstrumentSymbolResolver.toCanonicalChartSymbol(symbol)
             return "$strategyId|$clean"
         }
 
@@ -1658,12 +1738,13 @@ class CustomStrategyRuntimeCoordinator(
         ): Double? {
             val normAction = actionSym.trim().uppercase(Locale.US)
             priceMap[normAction]?.takeIf { it.isFinite() && it > 0.0 }?.let { return it }
-            val cleanAction = normAction.replace("/", "").replace("-", "")
             priceMap.entries.firstOrNull { (k, v) ->
-                k.replace("/", "").replace("-", "") == cleanAction && v.isFinite() && v > 0.0
+                InstrumentSymbolResolver.isSameInstrument(k, normAction) && v.isFinite() && v > 0.0
             }?.value?.let { return it }
-            val cleanPrimary = fallbackPrimarySym.trim().uppercase(Locale.US).replace("/", "").replace("-", "")
-            if (cleanAction == cleanPrimary && fallbackPrimaryPrice.isFinite() && fallbackPrimaryPrice > 0.0) {
+            if (InstrumentSymbolResolver.isSameInstrument(normAction, fallbackPrimarySym) &&
+                fallbackPrimaryPrice.isFinite() &&
+                fallbackPrimaryPrice > 0.0
+            ) {
                 return fallbackPrimaryPrice
             }
             return null

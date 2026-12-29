@@ -106,14 +106,16 @@ class ExnessTradingRepository(
         lotSize: Double,
         stopLossPrice: Double? = null,
         takeProfitPrice: Double? = null,
-        comment: String = "SideCandle"
+        comment: String = "SideCandle",
+        idempotencyKey: String? = null
     ): Result<ExnessOrderResult> = coordinator.placeMarketOrder(
         side = side,
         symbol = symbol,
         lotSize = lotSize,
         stopLossPrice = stopLossPrice,
         takeProfitPrice = takeProfitPrice,
-        comment = comment
+        comment = comment,
+        idempotencyKey = idempotencyKey
     )
 
     fun enqueueBotSignal(signal: ExnessApiSignal, bypassAutoRunningCheck: Boolean = false) =

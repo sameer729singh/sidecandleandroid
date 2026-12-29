@@ -519,6 +519,7 @@ class AutoTradingOrchestrator(
 
     suspend fun triggerEmergencyStop(closePositions: Boolean = false): String {
         riskManager.engageEmergencyStop("Emergency Stop triggered by user.")
+        brokerEngine.exnessRepositoryProvider()?.stopAutoTrading("Emergency Stop triggered by user.")
         val cancelledPending = brokerEngine.cancelAllPendingOrders()
         val closeSummary = if (closePositions) closeAllPositions() else "Open positions preserved."
         preferences.updateAutoTradingConfig { it.copy(autoTradingEnabled = false) }

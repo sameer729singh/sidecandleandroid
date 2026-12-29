@@ -254,10 +254,38 @@ class SideCandleContainer(application: Application) {
         customStrategyCoordinator.accountBalanceProvider = {
             exnessTradingRepository.state.value.accountState.balanceDouble
         }
+        customStrategyCoordinator.openPositionsProvider = { symbolFilter ->
+            exnessTradingRepository.state.value.openPositions
+                .filter { pos ->
+                    symbolFilter.isNullOrBlank() ||
+                        InstrumentSymbolResolver.isSameInstrument(pos.instrument, symbolFilter)
+                }
+                .map { pos ->
+                    com.sidecandle.app.customstrategy.BotPositionSnapshot(
+                        id = pos.positionId,
+                        symbol = pos.instrument,
+                        direction = pos.direction.trim().uppercase(Locale.US),
+                        lotSize = (pos.volume.toDoubleOrNull() ?: 0.01).coerceAtLeast(0.01),
+                        entryPrice = pos.openPrice.toDoubleOrNull() ?: 0.0,
+                        stopLoss = pos.stopLossPrice.toDoubleOrNull()?.takeIf { it > 0.0 },
+                        takeProfit = pos.takeProfitPrice.toDoubleOrNull()?.takeIf { it > 0.0 },
+                        floatingPnl = pos.profit.toDoubleOrNull() ?: 0.0
+                    )
+                }
+        }
+        customStrategyCoordinator.onCloseBotPosition = { positionId, symbol ->
+            exnessTradingRepository.closePosition(
+                positionId = positionId,
+                volume = null,
+                instrumentLabel = exnessTradingRepository.resolveSymbol(symbol)
+            ).map { res -> res.message.ifBlank { "Closed #$positionId ($symbol)" } }
+        }
         // Forward live bot BUY/SELL signals directly to the unified ExnessTradingRepository
         val forwardBotSignal: (String, String, String, Long, Double?, Double?, Double?) -> Unit =
-            { strategyName, symbol, side, candleTsMs, _, sl, tp ->
+            { strategyName, symbol, side, candleTsMs, requestedLot, sl, tp ->
                 val settings = exnessTradingRepository.state.value.settings
+                val resolvedLot = requestedLot?.takeIf { it.isFinite() && it >= 0.01 }
+                    ?: settings.defaultLotSize.coerceAtLeast(0.01)
                 val signalId = BotSignalIdGenerator.computeSignalId(
                     strategyName = strategyName,
                     symbol = symbol,
@@ -271,7 +299,7 @@ class SideCandleContainer(application: Application) {
                         symbol = exnessTradingRepository.resolveSymbol(symbol),
                         side = side.trim().uppercase(Locale.US),
                         candleTimestampMs = candleTsMs,
-                        lotSize = settings.defaultLotSize,
+                        lotSize = resolvedLot,
                         stopLossPrice = sl,
                         takeProfitPrice = tp
                     )
@@ -282,6 +310,53 @@ class SideCandleContainer(application: Application) {
         }
         customStrategyCoordinator.onLiveBotSignal = forwardBotSignal
         emaTrendlineCoordinator.onLiveSignalEmitted = forwardBotSignal
+        // Verify RiskManager monitoring lock once live candles arrive (never overrides Emergency Stop or Test Mode)
+        containerScope.launch {
+            marketDataEngine.snapshot
+                .map { it.candles.isNotEmpty() && it.symbol.isNotBlank() }
+                .distinctUntilChanged()
+                .collect { hasLiveCandles ->
+                    val lock = riskManager.lockState.value
+                    if (hasLiveCandles && !lock.monitoringVerified && !lock.monitoringTestModeActive && !lock.emergencyStopActive) {
+                        val snap = marketDataEngine.snapshot.value
+                        riskManager.exitMonitoringTestMode(
+                            allChecksPassed = true,
+                            summary = "Live market feed active on ${snap.symbol} (${snap.timeframe.label})."
+                        )
+                        val autoCfg = preferences.getAutoTradingConfigSnapshot()
+                        if (autoCfg.autoTradingEnabled) {
+                            riskManager.setUserAutomationEnabled(true)
+                        }
+                    }
+                }
+        }
+        // Keep RiskManager userAutomationEnabled and ExnessApiCoordinator.autoTradingRunning synced with persisted Auto-Trade setting
+        containerScope.launch {
+            combine(
+                preferences.autoTradingConfigFlow.map { it.autoTradingEnabled }.distinctUntilChanged(),
+                exnessTradingRepository.state.map { it.isConnected && it.exnessAuthenticated }.distinctUntilChanged(),
+                riskManager.lockState.map { it.emergencyStopActive }.distinctUntilChanged()
+            ) { autoEnabled, exnessConnected, emergencyActive ->
+                Triple(autoEnabled, exnessConnected, emergencyActive)
+            }.distinctUntilChanged().collect { (autoEnabled, exnessConnected, emergencyActive) ->
+                if (emergencyActive || !autoEnabled) {
+                    riskManager.setUserAutomationEnabled(false)
+                    if (exnessTradingRepository.state.value.autoTradingRunning) {
+                        exnessTradingRepository.stopAutoTrading(
+                            reason = if (emergencyActive) "Emergency Stop active." else "Auto-trading paused.",
+                            notifyAlert = false
+                        )
+                    }
+                } else {
+                    if (riskManager.lockState.value.monitoringVerified) {
+                        riskManager.setUserAutomationEnabled(true)
+                    }
+                    if (exnessConnected && !exnessTradingRepository.state.value.autoTradingRunning) {
+                        exnessTradingRepository.startAutoTrading()
+                    }
+                }
+            }
+        }
         containerScope.launch {
             preferences.exnessDemoBridgePrefsFlow.collect { bridgePrefs ->
                 cachedBridgePrefs = bridgePrefs
@@ -363,13 +438,13 @@ class SideCandleContainer(application: Application) {
                 marketDataEngine.syncBackgroundBotStreams(extraTargets)
             }
         }
-        // Keep cached broker URL synced for the 7s heartbeat monitor
+        // Keep cached broker URL synced to the embedded Exness host for the 7s heartbeat monitor
         containerScope.launch {
             preferences.autoTradingConfigFlow
                 .map { it.brokerServerBaseUrl }
                 .distinctUntilChanged()
-                .collect { url ->
-                    cachedBackendUrl = url.trim()
+                .collect { _ ->
+                    cachedBackendUrl = exnessApiCoordinator.embeddedServer.baseUrl
                 }
         }
         // Keep cached Live Mode double-confirmation synced for HedgeBot live guards

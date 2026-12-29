@@ -45,6 +45,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -202,6 +203,53 @@ fun ExnessConnectionSettingsSection(
                     KeyValueRow(
                         label = "Instruments / Latency",
                         value = "${state.availableInstruments.size} · ${state.latencyMs}ms"
+                    )
+                }
+                KeyValueRow(
+                    label = "Auto-Trade Engine",
+                    value = if (state.autoTradingRunning) "RUNNING (accepting bot signals)" else "STOPPED (bot signals paused)"
+                )
+            }
+
+            // Exness Auto-Trading Engine Toggle
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = {
+                        localError = null
+                        if (state.autoTradingRunning) {
+                            repository.stopAutoTrading("Stopped by user in Exness Settings.", notifyAlert = false)
+                        } else {
+                            scope.launch {
+                                repository.startAutoTrading().onFailure { err ->
+                                    localError = err.message ?: "Failed to start Exness auto-trading engine."
+                                }
+                            }
+                        }
+                    },
+                    enabled = state.credentialsConfigured && !state.isConnecting,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (state.autoTradingRunning) BearishCrimson else BullishEmerald,
+                        contentColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .testTag("exness_auto_trade_toggle_button")
+                ) {
+                    Icon(
+                        if (state.autoTradingRunning) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        if (state.autoTradingRunning) "Stop Bot Auto-Execution" else "Start Bot Auto-Execution",
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
                     )
                 }
             }

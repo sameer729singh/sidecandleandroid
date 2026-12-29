@@ -55,24 +55,29 @@ class IsolatedSandboxClient(
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
-            serviceMessenger = null
-            connectionDeferred = null
-            // Fail any in-flight requests cleanly so offending strategy is auto-stopped
-            val crashedIds = pendingReplies.keys.toList()
-            crashedIds.forEach { key ->
-                pendingReplies.remove(key)?.complete(
-                    Bundle().apply {
-                        putString(IsolatedStrategySandboxService.KEY_REQUEST_ID, key)
-                        putBoolean(IsolatedStrategySandboxService.KEY_SUCCESS, false)
-                        putString(IsolatedStrategySandboxService.KEY_ERROR_CODE, "SANDBOX_DISCONNECTED")
-                        putString(
-                            IsolatedStrategySandboxService.KEY_ERROR_MESSAGE,
-                            "Isolated strategy sandbox process terminated unexpectedly. Strategy auto-stopped."
-                        )
-                        putBoolean(IsolatedStrategySandboxService.KEY_AUTO_STOP, true)
-                    }
-                )
-            }
+            handleSandboxLost("Isolated strategy sandbox process terminated unexpectedly. Strategy auto-stopped.")
+        }
+
+        override fun onBindingDied(name: ComponentName?) {
+            handleSandboxLost("Isolated strategy sandbox binding died unexpectedly. Rebinding on next run.")
+        }
+    }
+
+    private fun handleSandboxLost(reason: String) {
+        serviceMessenger = null
+        connectionDeferred?.complete(null)
+        connectionDeferred = null
+        val crashedIds = pendingReplies.keys.toList()
+        crashedIds.forEach { key ->
+            pendingReplies.remove(key)?.complete(
+                Bundle().apply {
+                    putString(IsolatedStrategySandboxService.KEY_REQUEST_ID, key)
+                    putBoolean(IsolatedStrategySandboxService.KEY_SUCCESS, false)
+                    putString(IsolatedStrategySandboxService.KEY_ERROR_CODE, "SANDBOX_DISCONNECTED")
+                    putString(IsolatedStrategySandboxService.KEY_ERROR_MESSAGE, reason)
+                    putBoolean(IsolatedStrategySandboxService.KEY_AUTO_STOP, true)
+                }
+            )
         }
     }
 
@@ -88,7 +93,12 @@ class IsolatedSandboxClient(
             connectionDeferred = null
             return null
         }
-        return withTimeoutOrNull(3_000L) { deferred.await() }
+        val result = withTimeoutOrNull(3_000L) { deferred.await() }
+        if (result == null) {
+            connectionDeferred = null
+            runCatching { context.unbindService(serviceConnection) }
+        }
+        return result
     }
 
     suspend fun evaluateSingleBar(

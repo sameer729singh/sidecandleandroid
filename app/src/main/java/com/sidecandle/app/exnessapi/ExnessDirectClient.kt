@@ -651,8 +651,10 @@ class ExnessDirectClient(
         }
         val key = idempotencyKey?.trim().orEmpty().ifBlank { ExnessIdempotencyKey.generate("sltp") }
         val (apUrl, _) = discoverAccessPoint(force = false)
-        val hasSl = stopLossPrice != null && stopLossPrice > 0.0
-        val hasTp = takeProfitPrice != null && takeProfitPrice > 0.0
+        val slValue = stopLossPrice?.takeIf { it > 0.0 }
+        val tpValue = takeProfitPrice?.takeIf { it > 0.0 }
+        val hasSl = slValue != null
+        val hasTp = tpValue != null
 
         val ackBody = if (!existingSltpOrderId.isNullOrBlank()) {
             val cleanOid = existingSltpOrderId.trim()
@@ -667,8 +669,8 @@ class ExnessDirectClient(
                 )
             } else {
                 val payload = JSONObject()
-                payload.put("stop_loss_price", if (hasSl) formatDecimal(stopLossPrice!!) else JSONObject.NULL)
-                payload.put("take_profit_price", if (hasTp) formatDecimal(takeProfitPrice!!) else JSONObject.NULL)
+                payload.put("stop_loss_price", if (slValue != null) formatDecimal(slValue) else JSONObject.NULL)
+                payload.put("take_profit_price", if (tpValue != null) formatDecimal(tpValue) else JSONObject.NULL)
                 signedRequest(
                     creds,
                     apUrl,
@@ -683,8 +685,8 @@ class ExnessDirectClient(
             val payload = JSONObject()
                 .put("position_id", cleanPid)
                 .put("type", "sltp")
-            if (hasSl) payload.put("stop_loss_price", formatDecimal(stopLossPrice!!))
-            if (hasTp) payload.put("take_profit_price", formatDecimal(takeProfitPrice!!))
+            if (slValue != null) payload.put("stop_loss_price", formatDecimal(slValue))
+            if (tpValue != null) payload.put("take_profit_price", formatDecimal(tpValue))
             signedRequest(
                 creds,
                 apUrl,

@@ -101,8 +101,99 @@ class BotHealthAuditFixesTest {
         )
 
         assertEquals(BotExecutionStatus.IN_TRADE, result.status)
-        assertNotNull("Expected 1m confirmed breakout candidate even without active trendline", result.candidate)
-        assertEquals("BUY", result.candidate!!.direction)
-        assertEquals(pending.setupKey, result.candidate.setupKey)
+        val candidate = requireNotNull(result.candidate) { "Expected 1m confirmed breakout candidate even without active trendline" }
+        assertEquals("BUY", candidate.direction)
+        assertEquals(pending.setupKey, candidate.setupKey)
+    }
+
+    @Test
+    fun exnessSignalPersistenceSkipsTransientFailures() {
+        assertTrue(com.sidecandle.app.exnessapi.ExnessApiCoordinator.shouldPersistSignalAsProcessed(ok = true, status = "accepted"))
+        assertTrue(com.sidecandle.app.exnessapi.ExnessApiCoordinator.shouldPersistSignalAsProcessed(ok = true, status = "filled"))
+        assertTrue(com.sidecandle.app.exnessapi.ExnessApiCoordinator.shouldPersistSignalAsProcessed(ok = false, status = "rejected"))
+        assertTrue(com.sidecandle.app.exnessapi.ExnessApiCoordinator.shouldPersistSignalAsProcessed(ok = false, status = "pending"))
+        assertFalse(com.sidecandle.app.exnessapi.ExnessApiCoordinator.shouldPersistSignalAsProcessed(ok = false, status = "error"))
+        assertFalse(com.sidecandle.app.exnessapi.ExnessApiCoordinator.shouldPersistSignalAsProcessed(ok = false, status = "failed"))
+        assertFalse(com.sidecandle.app.exnessapi.ExnessApiCoordinator.shouldPersistSignalAsProcessed(ok = false, status = ""))
+    }
+
+    @Test
+    fun coordinatorSymbolHelpersMatchBrokerSuffixes() {
+        val k1 = CustomStrategyRuntimeCoordinator.buildTickThrottleKey(42L, "XAU/USD")
+        val k2 = CustomStrategyRuntimeCoordinator.buildTickThrottleKey(42L, "XAUUSDm")
+        val k3 = CustomStrategyRuntimeCoordinator.buildTickThrottleKey(42L, "XAUUSD")
+        assertEquals(k1, k2)
+        assertEquals(k2, k3)
+
+        val resolved = CustomStrategyRuntimeCoordinator.resolveSymbolOrderPrice(
+            actionSym = "XAUUSD",
+            fallbackPrimarySym = "EURUSD",
+            priceMap = mapOf("XAUUSDm" to 2651.25),
+            fallbackPrimaryPrice = 1.0850
+        )
+        assertEquals(2651.25, requireNotNull(resolved), 0.0001)
+    }
+
+    @Test
+    fun allBuiltInStrategyTemplatesValidateAndMt5BotSeesLivePositions() {
+        val baseTime = 1_700_000_000_000L
+        val candles = List(80) { i ->
+            val close = 2600.0 + i * 0.4
+            OhlcvCandle(
+                timestampMs = baseTime + i * 300_000L,
+                open = close - 0.3,
+                high = close + 0.6,
+                low = close - 0.6,
+                close = close,
+                volume = 100.0
+            )
+        }
+
+        val templates = com.sidecandle.app.customstrategy.CustomStrategyTemplates.ALL
+        assertTrue("Expected built-in templates to be non-empty", templates.isNotEmpty())
+        for (tpl in templates) {
+            val validation = com.sidecandle.app.customstrategy.SandboxedScriptEngine.validate(tpl.code, tpl.language)
+            assertTrue("Template '${tpl.name}' failed validation: ${validation.summary}", validation.isValid)
+        }
+
+        val probeBot = """
+            class PositionProbeBot:
+                def on_init(self):
+                    self.log("init")
+                def on_bar(self):
+                    open_pos = self.positions()
+                    self.log("pos_count=" + str(len(open_pos)))
+                    if len(open_pos) > 0:
+                        self.close(open_pos[0].id)
+        """.trimIndent()
+        val livePos = com.sidecandle.app.customstrategy.BotPositionSnapshot(
+            id = "987654",
+            symbol = "XAUUSDm",
+            direction = "BUY",
+            lotSize = 0.02,
+            entryPrice = 2620.0,
+            stopLoss = 2610.0,
+            takeProfit = 2640.0,
+            floatingPnl = 12.5
+        )
+        val res = com.sidecandle.app.customstrategy.Mt5BotSandboxEngine.executeEvent(
+            code = probeBot,
+            event = com.sidecandle.app.customstrategy.BotLifecycleEvent.ON_BAR,
+            context = com.sidecandle.app.customstrategy.BotExecutionContext(
+                symbol = "XAUUSD",
+                timeframe = "5m",
+                candles = candles,
+                positions = listOf(livePos)
+            )
+        )
+        assertTrue("MT5 probe bot failed: ${res.errorMessage}", res.success)
+        assertTrue("Expected probe bot to see 1 live position", res.logs.any { it.message.contains("pos_count=1") })
+        assertTrue(
+            "Expected probe bot to emit CLOSE for live Exness ticket 987654",
+            res.actions.any {
+                it.type == com.sidecandle.app.customstrategy.BotOrderActionType.CLOSE &&
+                    it.positionId == "987654"
+            }
+        )
     }
 }

@@ -756,6 +756,33 @@ class SideCandleViewModel(application: Application) : AndroidViewModel(applicati
                     executionMode = nextMode
                 )
             )
+            if (enabled) {
+                val snap = uiState.value.marketSnapshot
+                if (!riskManager.lockState.value.monitoringVerified &&
+                    !riskManager.lockState.value.monitoringTestModeActive &&
+                    snap.candles.isNotEmpty()
+                ) {
+                    riskManager.exitMonitoringTestMode(
+                        allChecksPassed = true,
+                        summary = "Live market feed active on ${snap.symbol} (${snap.timeframe.label})."
+                    )
+                }
+                riskManager.setUserAutomationEnabled(true)
+                val exnessRepo = container.exnessTradingRepository
+                if (exnessRepo.state.value.credentialsConfigured) {
+                    val startRes = exnessRepo.startAutoTrading()
+                    if (startRes.isFailure) {
+                        val reason = startRes.exceptionOrNull()?.message ?: "Unable to connect to Exness."
+                        _messages.emit("Auto-Trade ON — Exness engine waiting: $reason")
+                    }
+                }
+            } else {
+                riskManager.setUserAutomationEnabled(false)
+                container.exnessTradingRepository.stopAutoTrading(
+                    reason = "Auto-trading paused by user.",
+                    notifyAlert = false
+                )
+            }
             repository.appendLog(
                 if (enabled) LogLevel.WARN else LogLevel.INFO,
                 "AUTO_TRADE",

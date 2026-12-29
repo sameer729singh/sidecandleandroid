@@ -46,6 +46,7 @@ class ExnessApiCoordinator(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val executionMutex = Mutex()
     private val processedSignalIds = LinkedHashSet<String>()
+    private val inFlightSignalIds = mutableSetOf<String>()
     private var periodicSyncJob: Job? = null
 
     @Volatile
@@ -399,6 +400,9 @@ class ExnessApiCoordinator(
         if (_uiState.value.accountInfo?.canTrade == false) {
             return Result.failure(IllegalStateException("Account trading is disabled or close-only on Exness."))
         }
+        if (_uiState.value.autoTradingRunning) {
+            return Result.success(Unit)
+        }
         _uiState.update {
             it.copy(
                 autoTradingRunning = true,
@@ -412,14 +416,18 @@ class ExnessApiCoordinator(
     }
 
     fun stopAutoTrading(reason: String, notifyAlert: Boolean = false) {
+        if (!_uiState.value.autoTradingRunning && reason.isBlank()) return
+        val wasRunning = _uiState.value.autoTradingRunning
         _uiState.update {
             it.copy(
                 autoTradingRunning = false,
-                statusBanner = reason.ifBlank { "Auto-trading stopped." }
+                statusBanner = if (wasRunning) reason.ifBlank { "Auto-trading stopped." } else it.statusBanner
             )
         }
         persistServerStatus()
-        logServiceEvent("ENGINE", "AUTO_TRADING_STOPPED", reason.ifBlank { "Auto-trading stopped." })
+        if (wasRunning) {
+            logServiceEvent("ENGINE", "AUTO_TRADING_STOPPED", reason.ifBlank { "Auto-trading stopped." })
+        }
     }
 
     suspend fun placeMarketOrder(
@@ -428,7 +436,8 @@ class ExnessApiCoordinator(
         lotSize: Double,
         stopLossPrice: Double? = null,
         takeProfitPrice: Double? = null,
-        comment: String = "SideCandle"
+        comment: String = "SideCandle",
+        idempotencyKey: String? = null
     ): Result<ExnessOrderResult> = executionMutex.withLock {
         val st = _uiState.value
         if (!st.isConnected || !st.exnessAuthenticated) {
@@ -442,7 +451,7 @@ class ExnessApiCoordinator(
             return@withLock Result.failure(IllegalStateException("Daily max loss limit reached ($${settings.maxLossPerDayUsd})."))
         }
 
-        val idemKey = ExnessIdempotencyKey.generate("ord")
+        val idemKey = idempotencyKey?.trim()?.takeIf { it.isNotBlank() } ?: ExnessIdempotencyKey.generate("ord")
         val resolved = ExnessSymbolMapper.toExnessInstrument(symbol, st.availableInstruments)
         _uiState.update { it.copy(isSubmittingOrder = true) }
 
@@ -510,8 +519,22 @@ class ExnessApiCoordinator(
     fun enqueueSignal(signal: ExnessApiSignal, bypassAutoRunningCheck: Boolean = false) {
         scope.launch {
             val st = _uiState.value
-            if (!bypassAutoRunningCheck && !st.autoTradingRunning) return@launch
-            if (!st.isConnected || !st.exnessAuthenticated) return@launch
+            if (!bypassAutoRunningCheck && !st.autoTradingRunning) {
+                logServiceEvent(
+                    "ENGINE",
+                    "SIGNAL_SKIPPED",
+                    "Skipped ${signal.side} ${signal.symbol} (${signal.strategyName}): auto-trading engine is OFF."
+                )
+                return@launch
+            }
+            if (!st.isConnected || !st.exnessAuthenticated) {
+                logServiceEvent(
+                    "ENGINE",
+                    "SIGNAL_SKIPPED",
+                    "Skipped ${signal.side} ${signal.symbol} (${signal.strategyName}): Exness API is disconnected."
+                )
+                return@launch
+            }
             val allowed = st.settings.allowedSymbolsSet()
             val base = normalizeBaseSymbol(signal.symbol)
             if (allowed.isNotEmpty() && base !in allowed && signal.symbol.uppercase(Locale.US) !in allowed) return@launch
@@ -520,18 +543,32 @@ class ExnessApiCoordinator(
                 if (alreadyOpen) return@launch
             }
             synchronized(processedSignalIds) {
-                if (signal.signalId in processedSignalIds) return@launch
-                processedSignalIds.add(signal.signalId)
-                settingsStore.saveProcessedSignalIds(processedSignalIds)
+                if (signal.signalId in processedSignalIds || signal.signalId in inFlightSignalIds) return@launch
+                inFlightSignalIds.add(signal.signalId)
             }
-            placeMarketOrder(
-                side = signal.side,
-                symbol = signal.symbol,
-                lotSize = signal.lotSize.coerceAtLeast(0.01),
-                stopLossPrice = signal.stopLossPrice,
-                takeProfitPrice = signal.takeProfitPrice,
-                comment = signal.strategyName.take(31)
-            )
+            try {
+                val result = placeMarketOrder(
+                    side = signal.side,
+                    symbol = signal.symbol,
+                    lotSize = signal.lotSize.coerceAtLeast(0.01),
+                    stopLossPrice = signal.stopLossPrice,
+                    takeProfitPrice = signal.takeProfitPrice,
+                    comment = signal.strategyName.take(31),
+                    idempotencyKey = signal.signalId
+                )
+                result.onSuccess { orderRes ->
+                    if (shouldPersistSignalAsProcessed(orderRes.ok, orderRes.status)) {
+                        synchronized(processedSignalIds) {
+                            processedSignalIds.add(signal.signalId)
+                            settingsStore.saveProcessedSignalIds(processedSignalIds)
+                        }
+                    }
+                }
+            } finally {
+                synchronized(processedSignalIds) {
+                    inFlightSignalIds.remove(signal.signalId)
+                }
+            }
         }
     }
 
@@ -936,5 +973,14 @@ class ExnessApiCoordinator(
 
         fun normalizeBaseSymbol(raw: String): String =
             raw.trim().uppercase(Locale.US).replace(Regex("[MCZ]$"), "")
+
+        /**
+         * Persists a signal ID as processed only when accepted by Exness or definitively rejected
+         * by broker rules, so transient network/disconnect errors can be retried cleanly.
+         */
+        internal fun shouldPersistSignalAsProcessed(ok: Boolean, status: String): Boolean {
+            if (ok) return true
+            return status.trim().lowercase(Locale.US) in setOf("rejected", "accepted", "executed", "filled", "pending")
+        }
     }
 }
