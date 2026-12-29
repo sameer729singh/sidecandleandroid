@@ -149,7 +149,7 @@ class CustomStrategyRuntimeCoordinator(
                             timeframe = tf,
                             displayTimeframe = displayTf,
                             latestPrice = latestPrice,
-                            spreadPoints = latestSpreadBySymbol[normSym] ?: 12.0,
+                            spreadPoints = resolveSpreadPoints(normSym),
                             candles = candles,
                             enginePrefs = enginePrefs,
                             tradesSnapshot = tradesSnapshot,
@@ -224,7 +224,7 @@ class CustomStrategyRuntimeCoordinator(
                 timeframe = tf,
                 displayTimeframe = timeframe.label,
                 latestPrice = latestPrice,
-                spreadPoints = latestSpreadBySymbol[normSym] ?: 12.0,
+                spreadPoints = resolveSpreadPoints(normSym),
                 candles = candles,
                 enginePrefs = enginePrefs,
                 tradesSnapshot = tradesSnapshot,
@@ -637,10 +637,11 @@ class CustomStrategyRuntimeCoordinator(
                         strategy = strategy,
                         action = action,
                         symbol = actionSym,
-                        spreadPoints = latestSpreadBySymbol[actionSym] ?: spreadPoints,
+                        spreadPoints = resolveSpreadPoints(actionSym, fallback = spreadPoints),
                         account = ctx.account,
                         enginePrefs = enginePrefs,
-                        nowMillis = nowMillis
+                        nowMillis = nowMillis,
+                        enforceMarginCheck = shouldEnforceMarginCheck(mode, ctx.account.balance)
                     )
                     if (riskCheck.rejectedReason != null) {
                         repository.appendCustomStrategyLog(
@@ -680,20 +681,20 @@ class CustomStrategyRuntimeCoordinator(
                     lastActionSignal = dir
                     lastActionReason = action.comment.ifBlank { "$dir ${action.lot} lot @ ${SmartAlertEngine.formatPrice(fillPrice)}" }
                     onSignalEmitted?.invoke(strategy.name, dir, fillPrice, lastActionReason)
-                    runCatching {
-                        onLiveBotSignal?.invoke(
-                            strategy.name,
-                            actionSym,
-                            dir,
-                            nowMillis / 60_000L * 60_000L,
-                            action.lot,
-                            action.sl,
-                            action.tp
-                        )
-                    }
 
                     when (mode) {
                         StrategyExecutionMode.ALERT_ONLY -> {
+                            runCatching {
+                                onLiveBotSignal?.invoke(
+                                    strategy.name,
+                                    actionSym,
+                                    dir,
+                                    nowMillis / 60_000L * 60_000L,
+                                    action.lot,
+                                    action.sl,
+                                    action.tp
+                                )
+                            }
                             alertCoordinator.onCustomStrategySignal(
                                 strategyId = strategy.id,
                                 strategyName = strategy.name,
@@ -709,7 +710,7 @@ class CustomStrategyRuntimeCoordinator(
                             )
                         }
                         StrategyExecutionMode.LIVE_TRADING -> {
-                            handleLiveRiskGateCheck(
+                            val authorized = handleLiveRiskGateCheck(
                                 strategy = strategy,
                                 symbol = actionSym,
                                 timeframe = timeframe,
@@ -720,6 +721,19 @@ class CustomStrategyRuntimeCoordinator(
                                 tradesSnapshot = tradesSnapshot,
                                 nowMillis = nowMillis
                             )
+                            if (authorized) {
+                                runCatching {
+                                    onLiveBotSignal?.invoke(
+                                        strategy.name,
+                                        actionSym,
+                                        dir,
+                                        nowMillis / 60_000L * 60_000L,
+                                        action.lot,
+                                        action.sl,
+                                        action.tp
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -813,6 +827,14 @@ class CustomStrategyRuntimeCoordinator(
             }
         }
 
+        val latestStrategy = repository.getCustomStrategyById(strategy.id)
+        val keepEnabled = latestStrategy?.isEnabled ?: false
+        val keepPaused = latestStrategy?.isPaused ?: false
+        val effectiveStatus = when {
+            !keepEnabled -> CustomStrategyRuntimeStatus.STOPPED.name
+            keepPaused -> CustomStrategyRuntimeStatus.PAUSED.name
+            else -> CustomStrategyRuntimeStatus.RUNNING.name
+        }
         repository.updateCustomStrategyTelemetry(
             id = strategy.id,
             signal = lastActionSignal,
@@ -820,12 +842,12 @@ class CustomStrategyRuntimeCoordinator(
             marketCondition = "MT5 Bot Active (${event.name})",
             checkingText = "Executed ${exec.instructionsExecuted} ops in ${exec.durationMs}ms",
             nextStepText = "Monitoring live ticks & candle closes",
-            runtimeStatus = CustomStrategyRuntimeStatus.RUNNING.name,
+            runtimeStatus = effectiveStatus,
             executedAt = nowMillis,
             errorReport = null,
-            isEnabled = true,
+            isEnabled = keepEnabled,
             errorLine = null,
-            isPaused = false
+            isPaused = keepPaused
         )
     }
 
@@ -841,7 +863,8 @@ class CustomStrategyRuntimeCoordinator(
         spreadPoints: Double,
         account: BotAccountSnapshot,
         enginePrefs: com.sidecandle.app.domain.EnginePreferences,
-        nowMillis: Long
+        nowMillis: Long,
+        enforceMarginCheck: Boolean = true
     ): RiskFirewallVerdict {
         // 1. Max Lot Size check (enforced by engine, not user code)
         val maxAllowedLot = minOf(enginePrefs.riskSettings.maxLotSize.coerceAtLeast(0.01), 10.0)
@@ -882,12 +905,14 @@ class CustomStrategyRuntimeCoordinator(
             )
         }
 
-        // 6. Margin check before every order
-        val requiredMargin = action.lot * 200.0
-        if (requiredMargin > account.freeMargin) {
-            return RiskFirewallVerdict(
-                "Risk Firewall rejected order: insufficient free margin (need $${String.format(Locale.US, "%.2f", requiredMargin)}, available $${String.format(Locale.US, "%.2f", account.freeMargin)})."
-            )
+        // 6. Margin check before every order (skipped for Alert-Only signals when no broker balance is connected)
+        if (enforceMarginCheck) {
+            val requiredMargin = action.lot * 200.0
+            if (requiredMargin > account.freeMargin) {
+                return RiskFirewallVerdict(
+                    "Risk Firewall rejected order: insufficient free margin (need $${String.format(Locale.US, "%.2f", requiredMargin)}, available $${String.format(Locale.US, "%.2f", account.freeMargin)})."
+                )
+            }
         }
 
         return RiskFirewallVerdict(null, false)
@@ -1046,6 +1071,14 @@ class CustomStrategyRuntimeCoordinator(
         }
 
         val out = exec.output
+        val latestStrategy = repository.getCustomStrategyById(strategy.id)
+        val keepEnabled = latestStrategy?.isEnabled ?: false
+        val keepPaused = latestStrategy?.isPaused ?: false
+        val effectiveStatus = when {
+            !keepEnabled -> CustomStrategyRuntimeStatus.STOPPED.name
+            keepPaused -> CustomStrategyRuntimeStatus.PAUSED.name
+            else -> CustomStrategyRuntimeStatus.RUNNING.name
+        }
         repository.updateCustomStrategyTelemetry(
             id = strategy.id,
             signal = out.signal,
@@ -1053,10 +1086,11 @@ class CustomStrategyRuntimeCoordinator(
             marketCondition = out.marketCondition,
             checkingText = out.checking,
             nextStepText = out.nextStep,
-            runtimeStatus = CustomStrategyRuntimeStatus.RUNNING.name,
+            runtimeStatus = effectiveStatus,
             executedAt = nowMillis,
             errorReport = null,
-            isEnabled = true
+            isEnabled = keepEnabled,
+            isPaused = keepPaused
         )
 
         if (out.signal == "BUY" || out.signal == "SELL") {
@@ -1092,18 +1126,6 @@ class CustomStrategyRuntimeCoordinator(
                     )
                 )
 
-                runCatching {
-                    onLiveBotSignal?.invoke(
-                        strategy.name,
-                        symbol,
-                        out.signal,
-                        nowMillis / 60_000L * 60_000L,
-                        strategy.lotSize,
-                        slPrice,
-                        tpPrice
-                    )
-                }
-
                 alertCoordinator.onCustomStrategySignal(
                     strategyId = strategy.id,
                     strategyName = strategy.name,
@@ -1120,9 +1142,21 @@ class CustomStrategyRuntimeCoordinator(
                 onSignalEmitted?.invoke(strategy.name, out.signal, latestPrice, out.reason)
 
                 when (mode) {
-                    StrategyExecutionMode.ALERT_ONLY -> Unit
+                    StrategyExecutionMode.ALERT_ONLY -> {
+                        runCatching {
+                            onLiveBotSignal?.invoke(
+                                strategy.name,
+                                symbol,
+                                out.signal,
+                                nowMillis / 60_000L * 60_000L,
+                                strategy.lotSize,
+                                slPrice,
+                                tpPrice
+                            )
+                        }
+                    }
                     StrategyExecutionMode.LIVE_TRADING -> {
-                        handleLiveRiskGateCheck(
+                        val authorized = handleLiveRiskGateCheck(
                             strategy = strategy,
                             symbol = symbol,
                             timeframe = timeframe,
@@ -1133,6 +1167,19 @@ class CustomStrategyRuntimeCoordinator(
                             tradesSnapshot = tradesSnapshot,
                             nowMillis = nowMillis
                         )
+                        if (authorized) {
+                            runCatching {
+                                onLiveBotSignal?.invoke(
+                                    strategy.name,
+                                    symbol,
+                                    out.signal,
+                                    nowMillis / 60_000L * 60_000L,
+                                    strategy.lotSize,
+                                    slPrice,
+                                    tpPrice
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1195,7 +1242,7 @@ class CustomStrategyRuntimeCoordinator(
             val slHit = trade.stopLossPrice != null && ((isBuy && latestPrice <= trade.stopLossPrice) || (!isBuy && latestPrice >= trade.stopLossPrice))
             val tpHit = trade.takeProfitPrice != null && ((isBuy && latestPrice >= trade.takeProfitPrice) || (!isBuy && latestPrice <= trade.takeProfitPrice))
             if (slHit || tpHit) {
-                val exitPrice = if (slHit) trade.stopLossPrice ?: latestPrice else trade.takeProfitPrice ?: latestPrice
+                val exitPrice = if (slHit) trade.stopLossPrice else trade.takeProfitPrice ?: latestPrice
                 val mult = StrategyBacktester.computePnlMultiplier(symbol, trade.lotSize)
                 val pnl = StrategyBacktester.computeTradePnl(trade.direction, trade.entryPrice, exitPrice, mult)
                 repository.savePaperTrade(
@@ -1426,7 +1473,7 @@ class CustomStrategyRuntimeCoordinator(
         enginePrefs: com.sidecandle.app.domain.EnginePreferences,
         tradesSnapshot: List<com.sidecandle.app.db.TradeHistoryEntity>,
         nowMillis: Long
-    ) {
+    ): Boolean {
         if (!strategy.liveModeConfirmed) {
             val msg = "Live execution blocked for '${strategy.name}': explicit Live Trading user confirmation is required."
             repository.appendLog(LogLevel.WARN, "RISK", msg)
@@ -1442,7 +1489,7 @@ class CustomStrategyRuntimeCoordinator(
                     timestampEpochMs = nowMillis
                 )
             )
-            return
+            return false
         }
 
         val todayUtc = LocalDate.now(ZoneOffset.UTC)
@@ -1472,7 +1519,7 @@ class CustomStrategyRuntimeCoordinator(
             realModeDoubleConfirmed = enginePrefs.realModeDoubleConfirmed
         )
 
-        when (auth) {
+        return when (auth) {
             is OrderAuthorizationResult.Allowed -> {
                 val msg = "RiskManager authorized $signal intent for '${strategy.name}' on $symbol (${strategy.lotSize} lot, ${enginePrefs.selectedTerminal.displayName} ${enginePrefs.accountMode.label}). Ready for broker confirmation."
                 repository.appendLog(LogLevel.INFO, "RISK", msg)
@@ -1488,6 +1535,7 @@ class CustomStrategyRuntimeCoordinator(
                         timestampEpochMs = nowMillis
                     )
                 )
+                true
             }
             is OrderAuthorizationResult.Rejected -> {
                 repository.appendLog(LogLevel.WARN, "RISK", "[${strategy.name}] ${auth.reason}")
@@ -1503,6 +1551,7 @@ class CustomStrategyRuntimeCoordinator(
                         timestampEpochMs = nowMillis
                     )
                 )
+                false
             }
         }
     }
@@ -1580,7 +1629,22 @@ class CustomStrategyRuntimeCoordinator(
         val eventKind: String
     )
 
+    private fun resolveSpreadPoints(symbol: String, fallback: Double = 12.0): Double {
+        val norm = symbol.trim().uppercase(Locale.US)
+        latestSpreadBySymbol[norm]?.let { return it }
+        val clean = norm.replace("/", "").replace("-", "")
+        latestSpreadBySymbol.entries.firstOrNull { (k, _) ->
+            k.replace("/", "").replace("-", "") == clean
+        }?.value?.let { return it }
+        return fallback
+    }
+
     companion object {
+        internal fun shouldEnforceMarginCheck(
+            mode: StrategyExecutionMode,
+            accountBalanceUsd: Double
+        ): Boolean = mode == StrategyExecutionMode.LIVE_TRADING || accountBalanceUsd > 0.0
+
         internal fun buildTickThrottleKey(strategyId: Long, symbol: String): String {
             val clean = symbol.trim().uppercase(Locale.US).replace("/", "").replace("-", "")
             return "$strategyId|$clean"

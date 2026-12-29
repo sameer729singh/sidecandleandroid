@@ -275,20 +275,18 @@ object StrategyBacktester {
     }
 
     private fun checkSlTpHit(pos: OpenSimPosition, bar: OhlcvCandle): Pair<Double, String>? {
+        val sl = pos.stopLoss
+        val tp = pos.takeProfit
         return if (pos.direction == "BUY") {
-            val slHit = pos.stopLoss != null && bar.low <= pos.stopLoss
-            val tpHit = pos.takeProfit != null && bar.high >= pos.takeProfit
             when {
-                slHit && pos.stopLoss != null -> pos.stopLoss to "Stop Loss hit"
-                tpHit && pos.takeProfit != null -> pos.takeProfit to "Take Profit hit"
+                sl != null && bar.low <= sl -> sl to "Stop Loss hit"
+                tp != null && bar.high >= tp -> tp to "Take Profit hit"
                 else -> null
             }
         } else {
-            val slHit = pos.stopLoss != null && bar.high >= pos.stopLoss
-            val tpHit = pos.takeProfit != null && bar.low <= pos.takeProfit
             when {
-                slHit && pos.stopLoss != null -> pos.stopLoss to "Stop Loss hit"
-                tpHit && pos.takeProfit != null -> pos.takeProfit to "Take Profit hit"
+                sl != null && bar.high >= sl -> sl to "Stop Loss hit"
+                tp != null && bar.low <= tp -> tp to "Take Profit hit"
                 else -> null
             }
         }

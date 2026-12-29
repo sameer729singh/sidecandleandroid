@@ -405,29 +405,41 @@ object EmaTrendlineBreakoutEngine {
                     val msg = sizing.rejectReason ?: "Rejected by position sizing"
                     return BarEvaluationResult(bias, BotExecutionStatus.WAITING_FOR_SETUP, msg, indSnapshot, pivots, resistance, support, null, buildOverlay(msg))
                 }
-                val line = if (isLong) resistance else support
-                if (line != null) {
-                    val candidate = BreakoutSignalCandidate(
-                        setupKey = pending1m.setupKey,
-                        direction = pending1m.direction,
-                        symbol = config.symbol,
-                        timeframe = config.primaryTimeframe,
-                        barIndex = barIndex,
-                        barTimeMs = recent1m.last().timestampMs,
-                        entryPrice = entryPrice,
-                        initialStopLoss = pending1m.initialStopLoss,
-                        firstTakeProfit = pending1m.firstTakeProfit,
-                        projectedRiskReward = pending1m.projectedRiskReward,
-                        trendline = line,
-                        ema9 = ema9,
-                        ema20 = ema20,
-                        ema200 = ema200,
-                        atr = safeAtr,
-                        reason = "${pending1m.direction} 15m ${pending1m.trendlineLabel} breakout confirmed on 1m close (R:R 1:${String.format(Locale.US, "%.2f", pending1m.projectedRiskReward)})",
-                        sizing = sizing
-                    )
-                    return BarEvaluationResult(bias, BotExecutionStatus.IN_TRADE, candidate.reason, indSnapshot, pivots, resistance, support, candidate, buildOverlay(candidate.reason, candidate))
-                }
+                val line = (if (isLong) resistance else support) ?: TrendlineSegment(
+                    id = pending1m.setupKey,
+                    isResistance = isLong,
+                    anchor1BarIndex = (barIndex - 1).coerceAtLeast(0),
+                    anchor1TimeSec = pending1m.sourceBarTimeMs / 1000L,
+                    anchor1Price = pending1m.breakoutLevel,
+                    anchor2BarIndex = barIndex,
+                    anchor2TimeSec = recent1m.last().timestampMs / 1000L,
+                    anchor2Price = pending1m.breakoutLevel,
+                    slopePerBar = 0.0,
+                    touchCount = config.minTrendlineTouches,
+                    currentProjectedPrice = pending1m.breakoutLevel,
+                    ageBars = 1,
+                    steepnessAtrPerBar = 0.0
+                )
+                val candidate = BreakoutSignalCandidate(
+                    setupKey = pending1m.setupKey,
+                    direction = pending1m.direction,
+                    symbol = config.symbol,
+                    timeframe = config.primaryTimeframe,
+                    barIndex = barIndex,
+                    barTimeMs = recent1m.last().timestampMs,
+                    entryPrice = entryPrice,
+                    initialStopLoss = pending1m.initialStopLoss,
+                    firstTakeProfit = pending1m.firstTakeProfit,
+                    projectedRiskReward = pending1m.projectedRiskReward,
+                    trendline = line,
+                    ema9 = ema9,
+                    ema20 = ema20,
+                    ema200 = ema200,
+                    atr = safeAtr,
+                    reason = "${pending1m.direction} 15m ${pending1m.trendlineLabel} breakout confirmed on 1m close (R:R 1:${String.format(Locale.US, "%.2f", pending1m.projectedRiskReward)})",
+                    sizing = sizing
+                )
+                return BarEvaluationResult(bias, BotExecutionStatus.IN_TRADE, candidate.reason, indSnapshot, pivots, resistance, support, candidate, buildOverlay(candidate.reason, candidate))
             }
             val latest1mMs = candles1m.lastOrNull()?.timestampMs ?: bar.timestampMs
             if (latest1mMs <= pending1m.expiresAfterBarTimeMs) {

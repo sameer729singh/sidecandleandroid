@@ -224,14 +224,14 @@ class HedgeBotCoordinator(
         }
     }
 
-    suspend fun toggleEnabled(enable: Boolean): Boolean {
+    suspend fun toggleEnabled(enable: Boolean): Boolean = actionMutex.withLock {
         val cur = _state.value
         val cfg = cur.config
         if (enable && isLiveModeProvider() && marginModeProvider() == BrokerAccountMarginMode.NETTING) {
             val reason = "Blocked: connected account is in Netting Mode. Opposite orders would close/reverse positions instead of hedging."
             _state.update { it.copy(liveModeBlockedReason = reason, lastEventMessage = reason) }
             logAuditEvent("HedgeBot Live Blocked", reason, "WARNING")
-            return false
+            return@withLock false
         }
         val updated = cfg.copy(
             isEnabled = enable,
@@ -259,10 +259,10 @@ class HedgeBotCoordinator(
                 } else "Stopped — open trades stay untouched"
             )
         }
-        return true
+        true
     }
 
-    suspend fun pauseFor(durationMs: Long, label: String) {
+    suspend fun pauseFor(durationMs: Long, label: String) = actionMutex.withLock {
         val now = System.currentTimeMillis()
         val updated = _state.value.config.copy(
             pauseUntilUtcMs = now + durationMs,
@@ -284,23 +284,29 @@ class HedgeBotCoordinator(
         }
     }
 
-    suspend fun resumeNow() {
-        val updated = _state.value.config.copy(
+    suspend fun resumeNow(isAutoResume: Boolean = false) = actionMutex.withLock {
+        val current = _state.value.config
+        if (current.pauseUntilUtcMs == null) return@withLock
+        val updated = current.copy(
             pauseUntilUtcMs = null,
             pauseDurationLabel = null,
             lastUpdatedEpochMs = System.currentTimeMillis()
         )
         store.saveConfig(updated)
         logAuditEvent(
-            title = "HedgeBot Resumed",
-            detail = "Manually resumed on ${updated.symbol} (${updated.timeframe}).",
+            title = if (isAutoResume) "HedgeBot Auto-Resumed" else "HedgeBot Resumed",
+            detail = if (isAutoResume) {
+                "Pause countdown expired; HedgeBot resumed on ${updated.symbol} (${updated.timeframe})."
+            } else {
+                "Manually resumed on ${updated.symbol} (${updated.timeframe})."
+            },
             alertType = "INFORMATION"
         )
         _state.update {
             it.copy(
                 config = updated,
                 status = HedgeBotEngine.resolveStatus(updated, it.activeBasket),
-                lastEventMessage = "Resumed live hedge monitoring"
+                lastEventMessage = if (isAutoResume) "Auto-resumed after pause" else "Resumed live hedge monitoring"
             )
         }
     }

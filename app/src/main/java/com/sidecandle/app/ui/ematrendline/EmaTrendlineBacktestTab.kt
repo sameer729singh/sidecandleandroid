@@ -71,7 +71,9 @@ fun EmaTrendlineBacktestTab(
     modifier: Modifier = Modifier
 ) {
     var selectedDataset by remember { mutableStateOf("ACTIVE_15M") }
-    var equityText by remember { mutableStateOf(defaultEquityUsd.toInt().coerceAtLeast(1000).toString()) }
+    var equityText by remember {
+        mutableStateOf(if (defaultEquityUsd > 0.0) defaultEquityUsd.toInt().coerceAtLeast(1000).toString() else "10000")
+    }
     var spreadText by remember { mutableStateOf("25") }
     var commText by remember { mutableStateOf("7") }
     var slippageText by remember { mutableStateOf("5") }

@@ -8,12 +8,17 @@ import java.util.Locale
  */
 object InstrumentSymbolResolver {
 
+    private val BROKER_SUFFIX_REGEX = Regex(
+        "^([A-Z]{6}|XAUUSD|XAGUSD|BTCUSD|ETHUSD|SOLUSD|XRPUSD|BTCUSDT|ETHUSDT|US30|USTEC|NAS100|SPX500|USOIL)[MCZ]$"
+    )
+
     fun normalize(symbol: String): String =
-        symbol.trim().uppercase(Locale.US).replace("/", "")
+        symbol.trim().uppercase(Locale.US).replace("/", "").replace("-", "")
 
     fun toCanonicalChartSymbol(symbol: String): String {
-        val raw = normalize(symbol)
-        if (raw.isBlank()) return raw
+        val rawNorm = normalize(symbol)
+        if (rawNorm.isBlank()) return rawNorm
+        val raw = if (BROKER_SUFFIX_REGEX.matches(rawNorm)) rawNorm.dropLast(1) else rawNorm
         return when (raw) {
             "BTCUSD" -> "BTCUSDT"
             "ETHUSD" -> "ETHUSDT"

@@ -384,8 +384,8 @@ fun CustomStrategyMonitorAndBacktestScreen(
                     val ref = if (livePrice != null &&
                         t.symbol.equals(state.marketSnapshot.symbol, ignoreCase = true)
                     ) livePrice else t.entryPrice
-                    val diff = if (t.direction.equals("BUY", ignoreCase = true)) ref - t.entryPrice else t.entryPrice - ref
-                    diff * t.lotSize * 100.0
+                    val mult = com.sidecandle.app.customstrategy.StrategyBacktester.computePnlMultiplier(t.symbol, t.lotSize)
+                    com.sidecandle.app.customstrategy.StrategyBacktester.computeTradePnl(t.direction, t.entryPrice, ref, mult)
                 }
 
                 item(key = "live_pnl_metrics") {

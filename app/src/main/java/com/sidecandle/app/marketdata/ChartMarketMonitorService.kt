@@ -74,9 +74,22 @@ class ChartMarketMonitorService : Service() {
                 app.container.strategyMonitorEngine.state,
                 app.container.repository.customStrategiesFlow,
                 app.container.autoTradingOrchestrator.accountSnapshot,
-                app.container.marketDataEngine.activeBackgroundStreams
-            ) { market, monitor, customBots, account, extraStreams ->
-                val activeBots = customBots.count { it.isEnabled && !it.isPaused }
+                app.container.marketDataEngine.activeBackgroundStreams,
+                app.container.emaTrendlineCoordinator.state,
+                app.container.hedgeBotCoordinator.state
+            ) { values ->
+                val market = values[0] as MarketDataSnapshot
+                val monitor = values[1] as ChartMonitorState
+                @Suppress("UNCHECKED_CAST")
+                val customBots = values[2] as List<com.sidecandle.app.db.CustomStrategyEntity>
+                val account = values[3] as com.sidecandle.app.broker.BrokerAccountSnapshot
+                @Suppress("UNCHECKED_CAST")
+                val extraStreams = values[4] as Set<String>
+                val emaState = values[5] as com.sidecandle.app.ematrendline.EmaTrendlineRuntimeState
+                val hedgeState = values[6] as com.sidecandle.app.hedgebot.HedgeBotRuntimeState
+                val emaActive = if (emaState.isEnabled && !emaState.isPaused && !emaState.emergencyStopped) 1 else 0
+                val hedgeActive = if (hedgeState.config.isEnabled && hedgeState.status != com.sidecandle.app.hedgebot.HedgeBotStatus.PAUSED) 1 else 0
+                val activeBots = customBots.count { it.isEnabled && !it.isPaused } + emaActive + hedgeActive
                 val totalStreams = 1 + extraStreams.size
                 val priceStr = market.currentPrice?.let {
                     MarketDataValidator.formatPrice(it, market.pricePrecision)
@@ -113,7 +126,13 @@ class ChartMarketMonitorService : Service() {
         val appCtx = applicationContext
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             val activeCount = runCatching {
-                app?.container?.repository?.getCustomStrategiesSnapshot()?.count { it.isEnabled && !it.isPaused } ?: 0
+                val c = app?.container ?: return@runCatching 0
+                val customCount = c.repository.getCustomStrategiesSnapshot().count { it.isEnabled && !it.isPaused }
+                val emaSt = c.emaTrendlineCoordinator.state.value
+                val emaCount = if (emaSt.isEnabled && !emaSt.isPaused && !emaSt.emergencyStopped) 1 else 0
+                val hedgeSt = c.hedgeBotCoordinator.state.value
+                val hedgeCount = if (hedgeSt.config.isEnabled && hedgeSt.status != com.sidecandle.app.hedgebot.HedgeBotStatus.PAUSED) 1 else 0
+                customCount + emaCount + hedgeCount
             }.getOrDefault(0)
             if (activeCount > 0) {
                 postTapToResumeNotification(

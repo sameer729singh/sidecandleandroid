@@ -32,7 +32,8 @@ class AutoBotRunController(
     private val customStrategyCoordinator: CustomStrategyRuntimeCoordinator,
     private val emaTrendlineCoordinator: EmaTrendlineCoordinator,
     private val alertCoordinator: AlertRuntimeCoordinator,
-    private val hedgeBotCoordinator: com.sidecandle.app.hedgebot.HedgeBotCoordinator? = null
+    private val hedgeBotCoordinator: com.sidecandle.app.hedgebot.HedgeBotCoordinator? = null,
+    private val onEnsureMonitoringRunning: (() -> Unit)? = null
 ) {
     private val _toasts = MutableSharedFlow<String>(extraBufferCapacity = 24)
     val toasts: SharedFlow<String> = _toasts.asSharedFlow()
@@ -111,6 +112,7 @@ class AutoBotRunController(
                     hedgeBotCoordinator?.toggleEnabled(true)
                 }
             }
+            onEnsureMonitoringRunning?.invoke()
             alertCoordinator.onBotLifecycleAuditEvent(
                 botName = item.name,
                 actionLabel = "Turned ON",
@@ -161,7 +163,7 @@ class AutoBotRunController(
                 pausedAtUtcMs = now
             )
             preferences.setBotPauseTimer(item.botKey, record)
-            applyEnginePause(item)
+            applyEnginePause(item, duration)
             alertCoordinator.onBotLifecycleAuditEvent(
                 botName = item.name,
                 actionLabel = "Paused (${duration.shortLabel})",
@@ -191,7 +193,7 @@ class AutoBotRunController(
             }
             preferences.setBotPauseTimersBulk(records)
             running.forEach { item ->
-                applyEnginePause(item)
+                applyEnginePause(item, duration)
                 alertCoordinator.onBotLifecycleAuditEvent(
                     botName = item.name,
                     actionLabel = "Paused (${duration.shortLabel})",
@@ -250,7 +252,7 @@ class AutoBotRunController(
         }
     }
 
-    private suspend fun applyEnginePause(item: AutoBotRunItem) {
+    private suspend fun applyEnginePause(item: AutoBotRunItem, duration: AutoBotPauseDuration) {
         when (item.source) {
             AutoBotSource.CUSTOM -> {
                 val entity = item.customStrategyId?.let { repository.getCustomStrategyById(it) } ?: return
@@ -264,9 +266,7 @@ class AutoBotRunController(
                 emaTrendlineCoordinator.pauseBot()
             }
             AutoBotSource.HEDGE_BOT -> {
-                val dur = preferences.getBotPauseTimersSnapshot()[item.botKey]?.durationLabel ?: "1m"
-                val ms = if (dur == "1h") 3_600_000L else 60_000L
-                hedgeBotCoordinator?.pauseFor(ms, dur)
+                hedgeBotCoordinator?.pauseFor(duration.durationMs, duration.shortLabel)
             }
         }
     }
@@ -285,7 +285,8 @@ class AutoBotRunController(
 
         when {
             botKey == AutoBotRunKeys.HEDGE_BOT -> {
-                hedgeBotCoordinator?.resumeNow()
+                hedgeBotCoordinator?.resumeNow(isAutoResume = isAutoResume)
+                onEnsureMonitoringRunning?.invoke()
                 _toasts.emit(
                     if (isAutoResume) "HedgeBot auto-resumed"
                     else "HedgeBot resumed"
@@ -295,6 +296,7 @@ class AutoBotRunController(
                 val ema = emaTrendlineCoordinator.state.value
                 if (isAutoResume && (!ema.isEnabled || ema.emergencyStopped)) return
                 emaTrendlineCoordinator.startBot()
+                onEnsureMonitoringRunning?.invoke()
                 alertCoordinator.onBotLifecycleAuditEvent(
                     botName = "200 EMA Trendline Breakout",
                     actionLabel = actionLabel,
@@ -320,6 +322,7 @@ class AutoBotRunController(
                     emptyList()
                 }
                 customStrategyCoordinator.startBot(entity, initialCandles)
+                onEnsureMonitoringRunning?.invoke()
                 val sym = entity.instrumentsCsv.split(',', ';', ' ').firstOrNull { it.isNotBlank() } ?: "XAUUSD"
                 alertCoordinator.onBotLifecycleAuditEvent(
                     botName = entity.name,
@@ -337,6 +340,7 @@ class AutoBotRunController(
                 val id = botKey.removePrefix("builtin:").toLongOrNull() ?: return
                 val strat = repository.getStrategiesSnapshot().firstOrNull { it.id == id } ?: return
                 repository.setStrategyEnabled(id, true)
+                onEnsureMonitoringRunning?.invoke()
                 alertCoordinator.onBotLifecycleAuditEvent(
                     botName = strat.name,
                     actionLabel = actionLabel,

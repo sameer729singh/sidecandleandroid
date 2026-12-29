@@ -217,7 +217,15 @@ class SideCandleContainer(application: Application) {
             customStrategyCoordinator = customStrategyCoordinator,
             emaTrendlineCoordinator = emaTrendlineCoordinator,
             alertCoordinator = alertCoordinator,
-            hedgeBotCoordinator = hedgeBotCoordinator
+            hedgeBotCoordinator = hedgeBotCoordinator,
+            onEnsureMonitoringRunning = {
+                strategyMonitorEngine.startMonitoring()
+                ChartMarketMonitorService.startSafely(
+                    context = application.applicationContext,
+                    fromBoot = false,
+                    activeBotsCount = 1
+                )
+            }
         )
     }
 
@@ -436,28 +444,44 @@ class SideCandleContainer(application: Application) {
     suspend fun resumeActiveBotsInBackground(context: Context, fromBoot: Boolean = false) {
         runCatching {
             val activeBots = repository.getCustomStrategiesSnapshot().filter { it.isEnabled && !it.isPaused }
-            if (activeBots.isEmpty()) return
+            emaTrendlineCoordinator.initializeIfNeeded()
+            val emaState = emaTrendlineCoordinator.state.value
+            val emaActive = emaState.isEnabled && !emaState.isPaused && !emaState.emergencyStopped
+            val hedgeState = hedgeBotCoordinator.state.value
+            val hedgeActive = hedgeState.config.isEnabled && hedgeState.status != com.sidecandle.app.hedgebot.HedgeBotStatus.PAUSED
+            val totalActive = activeBots.size + (if (emaActive) 1 else 0) + (if (hedgeActive) 1 else 0)
+            if (totalActive == 0) return
 
-            val primaryBot = activeBots.first()
-            val primarySym = StrategyDefaults.parseInstruments(primaryBot.instrumentsCsv)
-                .firstOrNull()
-                ?.uppercase(Locale.US)
-                ?: "XAUUSD"
-            val primaryTf = ChartTimeframe.fromCode(primaryBot.timeframe)
+            val primaryBot = activeBots.firstOrNull()
+            val primarySym = when {
+                primaryBot != null -> StrategyDefaults.parseInstruments(primaryBot.instrumentsCsv)
+                    .firstOrNull()
+                    ?.uppercase(Locale.US)
+                    ?: "XAUUSD"
+                emaActive -> emaState.config.symbol.ifBlank { "XAUUSD" }.uppercase(Locale.US)
+                else -> hedgeState.config.symbol.ifBlank { "XAUUSD" }.uppercase(Locale.US)
+            }
+            val primaryTf = when {
+                primaryBot != null -> ChartTimeframe.fromCode(primaryBot.timeframe)
+                emaActive -> ChartTimeframe.M15
+                else -> ChartTimeframe.fromCode(hedgeState.config.timeframe)
+            }
 
             marketDataEngine.selectSymbolAndTimeframe(primarySym, primaryTf)
             strategyMonitorEngine.startMonitoring()
             ChartMarketMonitorService.startSafely(
                 context = context,
                 fromBoot = fromBoot,
-                activeBotsCount = activeBots.size
+                activeBotsCount = totalActive
             )
 
             repository.appendLog(
                 LogLevel.INFO,
                 "BOT_RUNNER",
-                "Auto-resumed ${activeBots.size} active bot(s) in 24/7 background mode on $primarySym (${primaryTf.label})${if (fromBoot) " after device reboot" else ""}."
+                "Auto-resumed $totalActive active bot(s) in 24/7 background mode on $primarySym (${primaryTf.label})${if (fromBoot) " after device reboot" else ""}."
             )
+
+            if (activeBots.isEmpty()) return
 
             // Wait briefly for candles matching the aligned symbol/timeframe, then run immediate check
             containerScope.launch {

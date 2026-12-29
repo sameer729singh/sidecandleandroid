@@ -59,6 +59,7 @@ import com.example.ui.theme.OnBearishCrimson
 import com.example.ui.theme.OnBullishEmerald
 import com.example.ui.theme.TerminalSurfaceElevated
 import com.sidecandle.app.customstrategy.CustomStrategyRuntimeStatus
+import com.sidecandle.app.customstrategy.StrategyBacktester
 import com.sidecandle.app.customstrategy.StrategyExecutionMode
 import com.sidecandle.app.customstrategy.StrategyLanguage
 import com.sidecandle.app.db.CustomStrategyEntity
@@ -393,8 +394,8 @@ private fun BotRunnerRowCard(
         } else {
             trade.entryPrice
         }
-        val diff = if (trade.direction.equals("BUY", ignoreCase = true)) refPrice - trade.entryPrice else trade.entryPrice - refPrice
-        diff * trade.lotSize * 100.0
+        val mult = StrategyBacktester.computePnlMultiplier(trade.symbol, trade.lotSize)
+        StrategyBacktester.computeTradePnl(trade.direction, trade.entryPrice, refPrice, mult)
     }
 
     val (statusBg, statusFg) = runtimeStatusColors(status)

@@ -276,7 +276,7 @@ class AutoTradeIdempotencyTest {
             repository.hasOrderWithIdempotencyKey(key)
         )
 
-        // 2. First execution via BrokerEngine must succeed and open a real position
+        // 2. With no broker connected (Exness removed), BrokerEngine fails closed without opening a simulated position
         val req = BrokerOrderRequest(
             idempotencyKey = key,
             symbol = "XAUUSD",
@@ -294,14 +294,36 @@ class AutoTradeIdempotencyTest {
         )
         val firstResp = brokerEngine.placeOrder(req)
         assertEquals(
-            "Expected first auto-trade order to execute, got: ${firstResp.message}",
-            BrokerExecutionOutcome.EXECUTED,
+            "Expected fail-closed rejection when broker is disconnected, got: ${firstResp.message}",
+            BrokerExecutionOutcome.REJECTED,
             firstResp.outcome
         )
-        assertEquals(1, positionDao.getOpenSnapshot().size)
+        assertTrue(
+            "Expected disconnected message, got: ${firstResp.message}",
+            firstResp.message.contains("disconnected", ignoreCase = true)
+        )
+        assertEquals(0, positionDao.getOpenSnapshot().size)
+        assertFalse(
+            "Rejected disconnected attempt must not mark key as executed",
+            repository.hasOrderWithIdempotencyKey(key)
+        )
+
+        // 3. Once a real execution record exists with the same idempotency key, duplicate attempts are blocked
+        brokerEngine.positionManager.openPosition(
+            orderId = "EX-1001",
+            idempotencyKey = key,
+            symbol = "XAUUSD",
+            direction = "BUY",
+            lotSize = 0.05,
+            entryPrice = 3759.48,
+            currentPrice = 3759.48,
+            stopLoss = 3756.98,
+            takeProfit = 3764.48,
+            strategyName = "EMA 9 / EMA 21 Crossover",
+            brokerResponse = "FILLED"
+        )
         assertTrue(repository.hasOrderWithIdempotencyKey(key))
 
-        // 3. Genuine second execution attempt with the same idempotency key must be blocked
         val duplicateResp = brokerEngine.placeOrder(req)
         assertEquals(BrokerExecutionOutcome.REJECTED, duplicateResp.outcome)
         assertTrue(

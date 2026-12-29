@@ -54,15 +54,16 @@ class EmaTrendlineCoordinator(
     private var backtestJob: Job? = null
     private var initialized = false
 
-    suspend fun initializeIfNeeded() = mutex.withLock {
-        if (initialized) return
-        val saved = persistence.load()
-        usedSetupKeys.clear()
-        usedSetupKeys.addAll(saved.usedSetupKeys)
+    suspend fun initializeIfNeeded() {
+        mutex.withLock {
+            if (initialized) return
+            val saved = persistence.load()
+            usedSetupKeys.clear()
+            usedSetupKeys.addAll(saved.usedSetupKeys)
 
         val stats = EmaTrendlineBacktester.computePerformanceStats(
             closedTrades = saved.closedTrades,
-            startingEquityUsd = accountEquityProvider().coerceAtLeast(100.0)
+            startingEquityUsd = effectiveEquityUsd(saved.config.executionMode)
         )
         val status = when {
             saved.emergencyStopped -> BotExecutionStatus.EMERGENCY_STOPPED
@@ -95,6 +96,7 @@ class EmaTrendlineCoordinator(
             lastProcessed15mBarMs = saved.lastProcessed15mBarMs
         )
         initialized = true
+        }
     }
 
     /**
@@ -144,8 +146,12 @@ class EmaTrendlineCoordinator(
                     }
                     ChartTimeframe.M1 -> {
                         cached1mCandles = ohlcv
-                        if (isClosedEvent && _state.value.config.use1mConfirmation && _state.value.pending1mSetup != null) {
-                            process15mLocked(cached15mCandles, isClosedEvent = true)
+                        if (isClosedEvent &&
+                            cached15mCandles.isNotEmpty() &&
+                            _state.value.config.use1mConfirmation &&
+                            _state.value.pending1mSetup != null
+                        ) {
+                            process15mLocked(cached15mCandles, isClosedEvent = true, is1mConfirmationTrigger = true)
                         }
                     }
                     else -> Unit
@@ -215,11 +221,11 @@ class EmaTrendlineCoordinator(
                             }
                             changed = true
                         }
-                        tpHit && !t.partialClosed && st.config.enablePartialTakeProfit -> {
+                        tpHit && !t.partialClosed -> {
                             val fraction = (st.config.partialTakeProfitPercent / 100.0).coerceIn(0.1, 0.9)
                             val partialLot = t.remainingLotSize * fraction
                             val remLot = t.remainingLotSize - partialLot
-                            if (remLot >= contract.minLot * 0.5) {
+                            if (st.config.enablePartialTakeProfit && st.config.partialTakeProfitPercent < 99.0 && remLot >= contract.minLot * 0.5) {
                                 val pGross = if (t.isBuy) (t.firstTakeProfit - t.entryPrice) * partialLot * pricePerUnit
                                 else (t.entryPrice - t.firstTakeProfit) * partialLot * pricePerUnit
                                 val pFee = contract.feePerLotUsd * partialLot * 0.5
@@ -245,7 +251,35 @@ class EmaTrendlineCoordinator(
                                 if (t.mode == EmaTrendlineExecutionMode.PAPER) onPaperTradeRealized(pGross - pFee)
                                 changed = true
                             } else {
-                                nextOpen += t
+                                val remGross = if (t.isBuy) (t.firstTakeProfit - t.entryPrice) * t.remainingLotSize * pricePerUnit
+                                else (t.entryPrice - t.firstTakeProfit) * t.remainingLotSize * pricePerUnit
+                                val exitFee = contract.feePerLotUsd * t.remainingLotSize * 0.5
+                                val totalPnl = t.partialRealizedPnlUsd + remGross - exitFee
+                                val initRiskUsd = t.initialRiskDistance * t.initialLotSize * pricePerUnit
+                                val closed = t.copy(
+                                    status = "CLOSED",
+                                    closedAtMs = tick.timestampEpochMs,
+                                    exitPrice = t.firstTakeProfit,
+                                    remainingLotSize = 0.0,
+                                    realizedPnlUsd = totalPnl,
+                                    feesUsd = t.feesUsd + exitFee,
+                                    rMultiple = if (initRiskUsd > 1e-6) totalPnl / initRiskUsd else 0.0,
+                                    exitReason = "TP1 hit (full close, live tick)"
+                                )
+                                newlyClosed += closed
+                                nextDaily = nextDaily.copy(
+                                    realizedPnlUsd = nextDaily.realizedPnlUsd + totalPnl,
+                                    consecutiveLosses = if (totalPnl < 0.0) nextDaily.consecutiveLosses + 1 else 0
+                                )
+                                newLogs += DecisionLogEntry(
+                                    timestampMs = System.currentTimeMillis(),
+                                    barTimeMs = tick.timestampEpochMs,
+                                    symbol = t.symbol,
+                                    category = "TRADE",
+                                    message = String.format(Locale.US, "%s closed (TP1 full close, live tick) P/L: %+.2f USD", t.direction, totalPnl)
+                                )
+                                if (t.mode == EmaTrendlineExecutionMode.PAPER) onPaperTradeRealized(totalPnl)
+                                changed = true
                             }
                         }
                         else -> {
@@ -274,7 +308,7 @@ class EmaTrendlineCoordinator(
 
                 if (changed) {
                     val allClosed = st.closedTrades + newlyClosed
-                    val stats = EmaTrendlineBacktester.computePerformanceStats(allClosed, accountEquityProvider().coerceAtLeast(100.0))
+                    val stats = EmaTrendlineBacktester.computePerformanceStats(allClosed, effectiveEquityUsd(st.config.executionMode))
                     val nextStatus = when {
                         st.emergencyStopped -> BotExecutionStatus.EMERGENCY_STOPPED
                         nextOpen.isNotEmpty() -> BotExecutionStatus.IN_TRADE
@@ -300,7 +334,11 @@ class EmaTrendlineCoordinator(
         }
     }
 
-    private suspend fun process15mLocked(candles: List<OhlcvCandle>, isClosedEvent: Boolean) {
+    private suspend fun process15mLocked(
+        candles: List<OhlcvCandle>,
+        isClosedEvent: Boolean,
+        is1mConfirmationTrigger: Boolean = false
+    ) {
         if (candles.isEmpty()) return
         val st = _state.value
         val cfg = st.config
@@ -309,7 +347,7 @@ class EmaTrendlineCoordinator(
         val barIdx = candles.lastIndex
         val latestBar = candles[barIdx]
         val prevBar = candles[(barIdx - 1).coerceAtLeast(0)]
-        val equity = accountEquityProvider().coerceAtLeast(100.0)
+        val equity = effectiveEquityUsd(cfg.executionMode)
         var nextDaily = rollDailyStats(st.dailyStats, latestBar.timestampMs)
         val nextOpen = mutableListOf<EmaTrendlineTrade>()
         val newlyClosed = mutableListOf<EmaTrendlineTrade>()
@@ -317,7 +355,7 @@ class EmaTrendlineCoordinator(
         var tradeUpdatedOnBar = false
 
         // Update open trades on newly closed 15m bar (for EMA/pivot trailing stops)
-        if (isClosedEvent && latestBar.timestampMs > st.lastProcessed15mBarMs && st.openTrades.isNotEmpty()) {
+        if (!is1mConfirmationTrigger && isClosedEvent && latestBar.timestampMs > st.lastProcessed15mBarMs && st.openTrades.isNotEmpty()) {
             val pivots = EmaTrendlineBreakoutEngine.detectConfirmedPivots(candles, cfg.pivotLength, barIdx)
             val latestPivotLow = pivots.lastOrNull { !it.isHigh && it.confirmedAtBarIndex <= barIdx }
             val latestPivotHigh = pivots.lastOrNull { it.isHigh && it.confirmedAtBarIndex <= barIdx }
@@ -393,7 +431,8 @@ class EmaTrendlineCoordinator(
         )
 
         val shouldProcessEntry = st.isEnabled && !st.isPaused && !st.emergencyStopped &&
-            isClosedEvent && latestBar.timestampMs > st.lastProcessed15mBarMs
+            ((is1mConfirmationTrigger && st.pending1mSetup != null) ||
+                (isClosedEvent && latestBar.timestampMs > st.lastProcessed15mBarMs))
         var nextPending = if (st.isEnabled && !st.isPaused && !st.emergencyStopped) eval.pending1m else null
         val candidate = eval.candidate
 
@@ -482,6 +521,7 @@ class EmaTrendlineCoordinator(
             st.isPaused -> BotExecutionStatus.PAUSED
             !st.isEnabled -> BotExecutionStatus.STOPPED
             nextOpen.isNotEmpty() -> BotExecutionStatus.IN_TRADE
+            eval.status == BotExecutionStatus.IN_TRADE -> BotExecutionStatus.WAITING_FOR_SETUP
             else -> eval.status
         }
 
@@ -498,7 +538,11 @@ class EmaTrendlineCoordinator(
                 decisionLogs = newLogs.takeLast(200),
                 dailyStats = nextDaily,
                 stats = stats,
-                lastProcessed15mBarMs = if (isClosedEvent) max(it.lastProcessed15mBarMs, latestBar.timestampMs) else it.lastProcessed15mBarMs,
+                lastProcessed15mBarMs = if (isClosedEvent && !is1mConfirmationTrigger) {
+                    max(it.lastProcessed15mBarMs, latestBar.timestampMs)
+                } else {
+                    it.lastProcessed15mBarMs
+                },
                 lastEvaluatedAtMs = System.currentTimeMillis(),
                 candleCountLoaded = candles.size
             )
@@ -636,7 +680,7 @@ class EmaTrendlineCoordinator(
                     )
                 }
                 val allClosed = st.closedTrades + closedList
-                val stats = EmaTrendlineBacktester.computePerformanceStats(allClosed, accountEquityProvider().coerceAtLeast(100.0))
+                val stats = EmaTrendlineBacktester.computePerformanceStats(allClosed, effectiveEquityUsd(st.config.executionMode))
                 _state.update {
                     it.copy(
                         openTrades = emptyList(),
@@ -660,18 +704,28 @@ class EmaTrendlineCoordinator(
         scope.launch {
             mutex.withLock {
                 initializeLocked()
+                val previousSymbol = _state.value.config.symbol
+                val symbolChanged = !InstrumentSymbolResolver.isSameInstrument(previousSymbol, clean.symbol)
                 val switchingBackToPaper = clean.executionMode == EmaTrendlineExecutionMode.PAPER
+                if (symbolChanged) {
+                    cached15mCandles = emptyList()
+                    cached1mCandles = emptyList()
+                    signalMarkers.clear()
+                }
                 _state.update {
                     it.copy(
                         config = clean,
                         liveModeConfirmed = if (switchingBackToPaper) false else it.liveModeConfirmed,
+                        pending1mSetup = if (symbolChanged) null else it.pending1mSetup,
+                        lastProcessed15mBarMs = if (symbolChanged) 0L else it.lastProcessed15mBarMs,
+                        candleCountLoaded = if (symbolChanged) 0 else it.candleCountLoaded,
                         decisionLogs = (it.decisionLogs + DecisionLogEntry(
                             System.currentTimeMillis(), System.currentTimeMillis(), clean.symbol, "SYSTEM",
                             "Settings updated (${clean.symbol} 15m, R:R 1:${clean.minRiskRewardRatio}, Alloc ${clean.maxEquityAllocationPercent.toInt()}%, Trail ${clean.trailingMode.shortLabel})."
                         )).takeLast(200)
                     )
                 }
-                if (cached15mCandles.isNotEmpty() && InstrumentSymbolResolver.isSameInstrument(_state.value.config.symbol, clean.symbol)) {
+                if (!symbolChanged && cached15mCandles.isNotEmpty()) {
                     process15mLocked(cached15mCandles, isClosedEvent = false)
                 }
                 persistCurrentLocked()
@@ -778,7 +832,7 @@ class EmaTrendlineCoordinator(
                 closedTrades = saved.closedTrades,
                 decisionLogs = saved.decisionLogs,
                 dailyStats = saved.dailyStats,
-                stats = EmaTrendlineBacktester.computePerformanceStats(saved.closedTrades, accountEquityProvider().coerceAtLeast(100.0)),
+                stats = EmaTrendlineBacktester.computePerformanceStats(saved.closedTrades, effectiveEquityUsd(saved.config.executionMode)),
                 status = when {
                     saved.emergencyStopped -> BotExecutionStatus.EMERGENCY_STOPPED
                     saved.isPaused -> BotExecutionStatus.PAUSED
@@ -823,6 +877,15 @@ class EmaTrendlineCoordinator(
         volume = volume
     )
 
+    private fun effectiveEquityUsd(mode: EmaTrendlineExecutionMode): Double {
+        val raw = accountEquityProvider()
+        return when {
+            raw.isFinite() && raw > 0.0 -> raw.coerceAtLeast(100.0)
+            mode == EmaTrendlineExecutionMode.PAPER -> DEFAULT_PAPER_EQUITY_USD
+            else -> 100.0
+        }
+    }
+
     private fun formatPrice(price: Double, symbol: String): String {
         val s = symbol.uppercase(Locale.US)
         val digits = when {
@@ -831,5 +894,9 @@ class EmaTrendlineCoordinator(
             else -> 2
         }
         return String.format(Locale.US, "%.${digits}f", price)
+    }
+
+    companion object {
+        const val DEFAULT_PAPER_EQUITY_USD = 10_000.0
     }
 }

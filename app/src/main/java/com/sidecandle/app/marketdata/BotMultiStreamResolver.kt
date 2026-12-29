@@ -35,7 +35,9 @@ object BotMultiStreamResolver {
                 for (rawSym in symbols) {
                     val sym = rawSym.trim().uppercase(Locale.US)
                     if (sym.isBlank()) continue
-                    if (sym.equals(primarySym, ignoreCase = true) && tf == primaryChartTimeframe) {
+                    if (com.sidecandle.app.broker.InstrumentSymbolResolver.isSameInstrument(sym, primarySym) &&
+                        tf == primaryChartTimeframe
+                    ) {
                         continue
                     }
                     val target = BackgroundBotStreamTarget(sym, tf)

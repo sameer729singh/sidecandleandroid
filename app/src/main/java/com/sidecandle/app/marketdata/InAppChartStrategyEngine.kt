@@ -168,7 +168,7 @@ class InAppChartStrategyEngine(
         // Trigger an immediate indicator & active bot count snapshot refresh on currently loaded candles
         scope.launch {
             val enabledBots = repository.getStrategiesSnapshot().count { it.isEnabled } +
-                repository.getCustomStrategiesSnapshot().count { it.isEnabled }
+                repository.getCustomStrategiesSnapshot().count { it.isEnabled && !it.isPaused }
             _state.update { it.copy(activeStrategiesCount = enabledBots) }
             val snap = marketDataEngine.snapshot.value
             if (snap.candles.size >= 2) {
@@ -289,7 +289,7 @@ class InAppChartStrategyEngine(
 
         val cwPrefs = preferences.getChartWorkspacePrefsSnapshot()
         val strategies = repository.getStrategiesSnapshot().filter { it.isEnabled }
-        val customStrategies = repository.getCustomStrategiesSnapshot().filter { it.isEnabled }
+        val customStrategies = repository.getCustomStrategiesSnapshot().filter { it.isEnabled && !it.isPaused }
         val now = System.currentTimeMillis()
         val indicators = ChartIndicatorEngine.computeAll(evalCandles, rsiPeriod = cwPrefs.rsiPeriod)
         val trend = inferTrend(
