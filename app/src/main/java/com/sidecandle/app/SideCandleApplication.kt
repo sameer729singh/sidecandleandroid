@@ -161,7 +161,8 @@ class SideCandleContainer(application: Application) {
     val exnessApiCoordinator: ExnessApiCoordinator = ExnessApiCoordinator(
         appContext = application.applicationContext,
         settingsStore = exnessSettingsStore,
-        authSessionManager = authSessionManager
+        authSessionManager = authSessionManager,
+        embeddedBackendDao = database.embeddedBackendDao()
     )
     val exnessTradingRepository: ExnessTradingRepository = ExnessTradingRepository(exnessApiCoordinator)
 
