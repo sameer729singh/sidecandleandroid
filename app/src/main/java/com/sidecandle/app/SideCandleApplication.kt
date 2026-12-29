@@ -546,6 +546,8 @@ class SideCandleApplication : Application() {
             container.preferences.ensureAutoTradeAndVoiceDefaultsV1()
             container.repository.seedInitialTemplatesIfEmpty()
             container.emaTrendlineCoordinator.initializeIfNeeded()
+            container.exnessApiCoordinator.startEmbeddedServer()
+            container.exnessApiCoordinator.autoConnectIfConfigured()
             container.hedgeBotCoordinator.start()
             container.autoBotRunController.start()
             container.marketDataEngine.ensureStarted()
