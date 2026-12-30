@@ -234,25 +234,25 @@ internal fun HedgeBotSettingsCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 HedgeStepperTile(
-                    label = "Basket TP",
+                    label = "Total Profit Target",
                     valueDisplay = "+$${String.format(Locale.US, "%.2f", cfg.basketTpUsd)}",
                     testTagPrefix = "hb_tp",
                     accentColor = HbEmerald,
                     onDecrement = {
-                        val next = (cfg.basketTpUsd - 5.0).coerceAtLeast(1.0)
-                        onProposeConfig(cfg.copy(basketTpUsd = next), "Basket TP → $${String.format(Locale.US, "%.2f", next)}")
+                        val next = (cfg.basketTpUsd - 1.0).coerceAtLeast(0.50)
+                        onProposeConfig(cfg.copy(basketTpUsd = next), "Total Profit Target → $${String.format(Locale.US, "%.2f", next)}")
                     },
                     onIncrement = {
-                        val next = cfg.basketTpUsd + 5.0
-                        onProposeConfig(cfg.copy(basketTpUsd = next), "Basket TP → $${String.format(Locale.US, "%.2f", next)}")
+                        val next = cfg.basketTpUsd + 1.0
+                        onProposeConfig(cfg.copy(basketTpUsd = next), "Total Profit Target → $${String.format(Locale.US, "%.2f", next)}")
                     },
                     onValueClick = {
                         onOpenNumericDialog(
-                            "Basket Target Profit (USD)",
-                            cfg.basketTpUsd.toString(),
-                            "Closes all basket legs when combined P&L hits this profit."
+                            "Total Hedging Profit Target (USD)",
+                            String.format(Locale.US, "%.2f", cfg.basketTpUsd),
+                            "Closes ALL open hedging legs (BUY & SELL) when combined net profit (floating + swap + commission + realized) reaches this USD target."
                         ) { v ->
-                            onProposeConfig(cfg.copy(basketTpUsd = v), "Basket TP → $${String.format(Locale.US, "%.2f", v)}")
+                            onProposeConfig(cfg.copy(basketTpUsd = v), "Total Profit Target → $${String.format(Locale.US, "%.2f", v)}")
                         }
                     },
                     modifier = Modifier.weight(1f)
@@ -282,6 +282,95 @@ internal fun HedgeBotSettingsCard(
                     },
                     modifier = Modifier.weight(1f)
                 )
+            }
+
+            // Total Hedging Profit Target (USD) Quick Presets ($1, $2, $5, $10, Custom)
+            val isClosingLocked = hbState.closeState.isClosingOrVerifying
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (isClosingLocked) "Total Hedging Profit Target (USD) · Locked" else "Total Hedging Profit Target (USD)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = HbSlateMuted
+                    )
+                    Text(
+                        text = "$${String.format(Locale.US, "%.2f", cfg.basketTpUsd)}",
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        fontWeight = FontWeight.Bold,
+                        color = HbEmerald
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(HbObsidianBg, RoundedCornerShape(12.dp))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    HedgeBotDefaults.QUICK_PROFIT_TARGETS_USD.forEach { presetUsd ->
+                        val selected = kotlin.math.abs(cfg.basketTpUsd - presetUsd) < 0.001
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp)
+                                .clickable(enabled = !isClosingLocked) {
+                                    onProposeConfig(
+                                        cfg.copy(basketTpUsd = presetUsd),
+                                        "Total Profit Target → $${String.format(Locale.US, "%.2f", presetUsd)}"
+                                    )
+                                }
+                                .testTag("hb_tp_preset_${presetUsd.toInt()}"),
+                            shape = RoundedCornerShape(9.dp),
+                            color = if (selected) HbElevated else Color.Transparent,
+                            border = if (selected) BorderStroke(1.dp, HbEmerald.copy(alpha = 0.55f)) else null
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                                Text(
+                                    text = "$${presetUsd.toInt()}",
+                                    style = MaterialTheme.typography.labelSmall.tabular(),
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) HbEmerald else HbSlateMuted,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                    val isCustomTarget = HedgeBotDefaults.QUICK_PROFIT_TARGETS_USD.none { kotlin.math.abs(cfg.basketTpUsd - it) < 0.001 }
+                    Surface(
+                        modifier = Modifier
+                            .weight(1.25f)
+                            .heightIn(min = 44.dp)
+                            .clickable(enabled = !isClosingLocked) {
+                                onOpenNumericDialog(
+                                    "Custom Profit Target (USD)",
+                                    String.format(Locale.US, "%.2f", cfg.basketTpUsd),
+                                    "Enter any USD target amount (e.g. 1.50, 3.00, 15.00)."
+                                ) { v ->
+                                    onProposeConfig(
+                                        cfg.copy(basketTpUsd = v),
+                                        "Total Profit Target → $${String.format(Locale.US, "%.2f", v)}"
+                                    )
+                                }
+                            }
+                            .testTag("hb_tp_preset_custom"),
+                        shape = RoundedCornerShape(9.dp),
+                        color = if (isCustomTarget) HbElevated else Color.Transparent,
+                        border = if (isCustomTarget) BorderStroke(1.dp, HbEmerald.copy(alpha = 0.55f)) else null
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                            Text(
+                                text = "Custom",
+                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                fontWeight = if (isCustomTarget) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isCustomTarget) HbEmerald else HbSlateMuted,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
             }
 
             // Lot Ratio Segmented Picker

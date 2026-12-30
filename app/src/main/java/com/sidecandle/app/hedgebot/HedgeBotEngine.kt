@@ -20,7 +20,7 @@ object HedgeBotEngine {
         triggerUnit = HedgeTriggerUnit.POINTS,
         anchorMode = HedgeAnchorMode.LATEST_LEG,
         maxHedgeLegs = HedgeBotDefaults.DEFAULT_MAX_HEDGE_LEGS,
-        basketTpUsd = 5.0,
+        basketTpUsd = HedgeBotDefaults.DEFAULT_BASKET_TP_USD,
         basketMaxLossUsd = 100.0,
         lotRatioPreset = HedgeLotRatioPreset.RATIO_2_0X,
         customLotRatio = HedgeBotDefaults.DEFAULT_LOT_MULTIPLIER,
@@ -35,6 +35,56 @@ object HedgeBotEngine {
         autoPauseAfterClose = HedgeAutoPauseOption.OFF,
         magicNumber = HedgeBotDefaults.DEFAULT_MAGIC_NUMBER
     )
+
+    /**
+     * Resolves a multiplier to convert broker account-currency values into USD.
+     * - USD / USDT / USDC / blank -> 1.0
+     * - USC (Exness Cent account) -> 0.01
+     * - Direct quote currencies (EUR, GBP, AUD, NZD) -> mid price of {CUR}USD
+     * - Inverse quote currencies (JPY, CHF, CAD, SGD, etc.) -> 1.0 / mid price of USD{CUR}
+     * Falls back to 1.0 only if no live FX rate is available so monitoring never crashes.
+     */
+    fun resolveAccountCurrencyToUsdRate(
+        accountCurrency: String,
+        fxMidPriceLookup: (String) -> Double? = { null }
+    ): Double {
+        val cur = accountCurrency.trim().uppercase(Locale.US)
+        if (cur.isBlank() || cur == "USD" || cur == "USDT" || cur == "USDC") return 1.0
+        if (cur == "USC" || cur == "USDCENT" || cur == "USDX") return 0.01
+        if (cur == "EUC" || cur == "EURC") {
+            val eurUsd = fxMidPriceLookup("EURUSD")?.takeIf { it.isFinite() && it > 0.0 } ?: return 0.01
+            return eurUsd * 0.01
+        }
+        if (cur == "GBC" || cur == "GBPC") {
+            val gbpUsd = fxMidPriceLookup("GBPUSD")?.takeIf { it.isFinite() && it > 0.0 } ?: return 0.01
+            return gbpUsd * 0.01
+        }
+        val directRate = fxMidPriceLookup("${cur}USD")?.takeIf { it.isFinite() && it > 0.0 }
+        if (directRate != null) return directRate
+        val inversePair = fxMidPriceLookup("USD${cur}")?.takeIf { it.isFinite() && it > 0.0 }
+        if (inversePair != null) return 1.0 / inversePair
+        return 1.0
+    }
+
+    fun convertAmountToUsd(amountInAccountCurrency: Double, currencyToUsdRate: Double): Double {
+        if (!amountInAccountCurrency.isFinite()) return 0.0
+        val rate = currencyToUsdRate.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+        return round2(amountInAccountCurrency * rate)
+    }
+
+    /**
+     * Returns true when [position] belongs to this HedgeBot's hedging cycle on [config.symbol]
+     * (either Manual Leg 1 with magicNumber == 0 or a bot leg with matching magicNumber).
+     */
+    fun isCycleLegForBot(position: BrokerPositionEntity, config: HedgeBotConfig): Boolean {
+        if (position.basketId.isNullOrBlank()) return false
+        if (!InstrumentSymbolResolver.isSameInstrument(position.symbol, config.symbol)) return false
+        val isManualLeg = position.magicNumber == 0 || position.origin.equals("MANUAL", ignoreCase = true)
+        val isMatchingBotLeg = position.magicNumber == config.magicNumber
+        return isManualLeg || isMatchingBotLeg
+    }
+
+    private fun round2(v: Double): Double = round(v * 100.0) / 100.0
 
     fun triggerDistanceToPrice(symbol: String, distance: Double, unit: HedgeTriggerUnit): Double {
         if (!distance.isFinite() || distance <= 0.0) return 0.0
@@ -161,19 +211,26 @@ object HedgeBotEngine {
         referencePrice: Double? = null,
         bid: Double? = null,
         ask: Double? = null,
-        volumeSpec: BrokerVolumeSpec = BrokerVolumeSpec()
+        volumeSpec: BrokerVolumeSpec = BrokerVolumeSpec(),
+        closedPositions: List<BrokerPositionEntity> = emptyList(),
+        preferredBasketId: String? = null,
+        accountCurrency: String = "USD",
+        currencyToUsdRate: Double = 1.0
     ): HedgeActiveBasket? {
         val hasLiveBidAsk = bid != null && ask != null &&
             bid.isFinite() && ask.isFinite() && bid > 0.0 && ask > 0.0
         val matched = openPositions
             .filter {
-                !it.basketId.isNullOrBlank() &&
-                    InstrumentSymbolResolver.isSameInstrument(it.symbol, config.symbol)
+                !it.executionStatus.equals("CLOSED", ignoreCase = true) &&
+                    !it.executionStatus.equals("REJECTED", ignoreCase = true) &&
+                    isCycleLegForBot(it, config)
             }
             .sortedBy { it.openedAtEpochMs }
 
         if (matched.isEmpty()) return null
-        val basketId = matched.first().basketId ?: return null
+        val basketId = preferredBasketId?.takeIf { pref ->
+            matched.any { it.basketId == pref }
+        } ?: matched.first().basketId ?: return null
         val basketLegs = matched
             .filter { it.basketId == basketId }
             .map { leg ->
@@ -185,22 +242,36 @@ object HedgeBotEngine {
             }
         if (basketLegs.isEmpty()) return null
 
+        val openIds = basketLegs.mapTo(HashSet()) { it.id }
+        val openTickets = basketLegs.mapNotNull { it.brokerOrderId.trim().takeIf(String::isNotEmpty) }.toHashSet()
+        // Include realized P/L ONLY from strictly CLOSED legs belonging to this exact cycle,
+        // deduplicated against open IDs/tickets to guarantee zero double-counting.
+        val closedCycleLegs = closedPositions.filter { closed ->
+            closed.executionStatus.equals("CLOSED", ignoreCase = true) &&
+                closed.basketId == basketId &&
+                isCycleLegForBot(closed, config) &&
+                closed.id !in openIds &&
+                (closed.brokerOrderId.isBlank() || closed.brokerOrderId.trim() !in openTickets)
+        }
+        val closedRealizedPnl = round2(closedCycleLegs.sumOf { it.realizedPnlUsd ?: 0.0 })
+
         val manualLeg = basketLegs.firstOrNull { it.origin.equals("MANUAL", ignoreCase = true) || it.magicNumber == 0 }
             ?: basketLegs.first()
         val botLegs = basketLegs.filter { it.id != manualLeg.id && (it.origin.equals("BOT", ignoreCase = true) || it.magicNumber != 0) }
 
-        val buyLots = round(basketLegs.filter { it.direction.equals("BUY", ignoreCase = true) }.sumOf { it.lotSize } * 100.0) / 100.0
-        val sellLots = round(basketLegs.filter { it.direction.equals("SELL", ignoreCase = true) }.sumOf { it.lotSize } * 100.0) / 100.0
-        val totalOpenLots = round((buyLots + sellLots) * 100.0) / 100.0
-        val netExposureLots = round((buyLots - sellLots) * 100.0) / 100.0
+        val buyLots = round2(basketLegs.filter { it.direction.equals("BUY", ignoreCase = true) }.sumOf { it.lotSize })
+        val sellLots = round2(basketLegs.filter { it.direction.equals("SELL", ignoreCase = true) }.sumOf { it.lotSize })
+        val totalOpenLots = round2(buyLots + sellLots)
+        val netExposureLots = round2(buyLots - sellLots)
 
-        val floatingPnl = round(basketLegs.sumOf { it.floatingPnlUsd } * 100.0) / 100.0
-        val totalSwap = round(basketLegs.sumOf { it.swapUsd } * 100.0) / 100.0
-        val totalCommission = round(basketLegs.sumOf { it.commissionUsd } * 100.0) / 100.0
+        val floatingPnl = round2(basketLegs.sumOf { it.floatingPnlUsd })
+        val totalSwap = round2(basketLegs.sumOf { it.swapUsd })
+        val totalCommission = round2(basketLegs.sumOf { it.commissionUsd })
+        // Total Net Profit = Sum of all open legs' floating profit + swap + commission + prior realized cycle P/L
         val netBasketPnl = if (config.includeSwapsAndCommissions) {
-            round((floatingPnl + totalSwap + totalCommission) * 100.0) / 100.0
+            round2(floatingPnl + totalSwap + totalCommission + closedRealizedPnl)
         } else {
-            floatingPnl
+            round2(floatingPnl + closedRealizedPnl)
         }
 
         val distancePrice = triggerDistanceToPrice(config.symbol, config.hedgeTriggerDistance, config.triggerUnit)
@@ -239,6 +310,7 @@ object HedgeBotEngine {
         val maxLoss = abs(config.basketMaxLossUsd).coerceAtLeast(0.01)
         val tpFraction = (netBasketPnl / tpTarget).toFloat().coerceIn(0f, 1f)
         val lossFraction = if (netBasketPnl < 0.0) (abs(netBasketPnl) / maxLoss).toFloat().coerceIn(0f, 1f) else 0f
+        val remainingProfit = round2((config.basketTpUsd - netBasketPnl).coerceAtLeast(0.0))
 
         return HedgeActiveBasket(
             basketId = basketId,
@@ -265,7 +337,12 @@ object HedgeBotEngine {
             lossProgressFraction = lossFraction,
             originalLotSize = manualLeg.lotSize,
             currentLegNumber = basketLegs.size,
-            totalAccountOpenPositions = openPositions.size
+            totalAccountOpenPositions = openPositions.size,
+            closedLegsRealizedPnlUsd = closedRealizedPnl,
+            closedLegsCount = closedCycleLegs.size,
+            accountCurrency = accountCurrency.trim().uppercase(Locale.US).ifBlank { "USD" },
+            currencyToUsdRate = currencyToUsdRate.takeIf { it.isFinite() && it > 0.0 } ?: 1.0,
+            remainingProfitToTargetUsd = remainingProfit
         )
     }
 
@@ -275,14 +352,26 @@ object HedgeBotEngine {
         bid: Double,
         ask: Double,
         nowEpochMs: Long = System.currentTimeMillis(),
-        minLot: Double = HedgeBotDefaults.MIN_LOT
+        minLot: Double = HedgeBotDefaults.MIN_LOT,
+        closeState: HedgeCloseState = HedgeCloseState.NORMAL
     ): HedgeBasketDecision {
-        if (!config.isEnabled || basket == null) return HedgeBasketDecision.None
-        if (config.pauseUntilUtcMs != null && config.pauseUntilUtcMs > nowEpochMs) return HedgeBasketDecision.None
-        if (bid <= 0.0 || ask <= 0.0 || !bid.isFinite() || !ask.isFinite()) return HedgeBasketDecision.None
+        if (basket == null) return HedgeBasketDecision.None
 
-        // 1. Check Basket Target TP & Safety Max Loss first
-        if (config.basketTpUsd > 0.0 && basket.netBasketPnlUsd >= config.basketTpUsd) {
+        // 0. Close-All safety guard: while closing or verifying, NEVER open new hedging legs
+        // and keep driving the close-all state machine until all legs are verified closed.
+        if (closeState.isClosingOrVerifying) {
+            return HedgeBasketDecision.CloseBasket(
+                basketId = basket.basketId,
+                closeReason = "TP",
+                netPnlUsd = basket.netBasketPnlUsd
+            )
+        }
+
+        if (!config.isEnabled) return HedgeBasketDecision.None
+        if (config.pauseUntilUtcMs != null && config.pauseUntilUtcMs > nowEpochMs) return HedgeBasketDecision.None
+
+        // 1. Check Global Basket Target Profit & Safety Max Loss FIRST (independent of bid/ask/spread/maxLegs)
+        if (config.basketTpUsd > 0.0 && basket.netBasketPnlUsd + 1e-9 >= config.basketTpUsd) {
             return HedgeBasketDecision.CloseBasket(
                 basketId = basket.basketId,
                 closeReason = "TP",
@@ -290,13 +379,15 @@ object HedgeBotEngine {
             )
         }
         val maxLossAbs = abs(config.basketMaxLossUsd)
-        if (maxLossAbs > 0.0 && basket.netBasketPnlUsd <= -maxLossAbs) {
+        if (maxLossAbs > 0.0 && basket.netBasketPnlUsd - 1e-9 <= -maxLossAbs) {
             return HedgeBasketDecision.CloseBasket(
                 basketId = basket.basketId,
                 closeReason = "MAX_LOSS",
                 netPnlUsd = basket.netBasketPnlUsd
             )
         }
+
+        if (bid <= 0.0 || ask <= 0.0 || !bid.isFinite() || !ask.isFinite()) return HedgeBasketDecision.None
 
         // 2. Check max hedge legs ceiling (when not unlimited)
         if (basket.totalLegs >= config.effectiveMaxLegs) {
@@ -346,6 +437,29 @@ object HedgeBotEngine {
             legNumber = nextLegNumber,
             uniqueLegId = uniqueLegId
         )
+    }
+
+    fun formatProfitLogSummary(basket: HedgeActiveBasket, config: HedgeBotConfig, closeState: HedgeCloseState): String {
+        val parts = buildString {
+            append("Cycle=${basket.basketId}")
+            append(" State=${closeState.name}")
+            append(" Legs=${basket.totalLegs}")
+            append(" Float=${formatSignedUsd(basket.floatingPnlUsd)}")
+            if (config.includeSwapsAndCommissions) {
+                append(" Swap=${formatSignedUsd(basket.totalSwapUsd)}")
+                append(" Comm=${formatSignedUsd(basket.totalCommissionUsd)}")
+            }
+            if (basket.closedLegsCount > 0) {
+                append(" Realized(${basket.closedLegsCount})=${formatSignedUsd(basket.closedLegsRealizedPnlUsd)}")
+            }
+            append(" Net=${formatSignedUsd(basket.netBasketPnlUsd)}")
+            append(" Target=$${String.format(Locale.US, "%.2f", config.basketTpUsd)}")
+            append(" Rem=$${String.format(Locale.US, "%.2f", basket.remainingProfitToTargetUsd)}")
+            if (!basket.accountCurrency.equals("USD", ignoreCase = true)) {
+                append(" Cur=${basket.accountCurrency}@${String.format(Locale.US, "%.4f", basket.currencyToUsdRate)}")
+            }
+        }
+        return parts
     }
 
     fun resolveStatus(
@@ -506,7 +620,7 @@ object HedgeBotEngine {
         old.maxOpenPositions != updated.maxOpenPositions ->
             "Max Open Positions: ${if (updated.maxOpenPositions <= 0) "Unlimited" else updated.maxOpenPositions.toString()}"
         old.basketTpUsd != updated.basketTpUsd ->
-            "Basket TP updated: $${String.format(Locale.US, "%.2f", old.basketTpUsd)} → $${String.format(Locale.US, "%.2f", updated.basketTpUsd)}"
+            "Total Profit Target updated: $${String.format(Locale.US, "%.2f", old.basketTpUsd)} → $${String.format(Locale.US, "%.2f", updated.basketTpUsd)}"
         old.basketMaxLossUsd != updated.basketMaxLossUsd ->
             "Basket Max Loss updated: -$${String.format(Locale.US, "%.2f", old.basketMaxLossUsd)} → -$${String.format(Locale.US, "%.2f", updated.basketMaxLossUsd)}"
         old.lotRatioPreset != updated.lotRatioPreset || old.customLotRatio != updated.customLotRatio ->

@@ -89,6 +89,44 @@ enum class HedgeBotStatus(val badgeLabel: String) {
     PAUSED("PAUSED")
 }
 
+/**
+ * Dedicated close-all lifecycle state machine for a hedging cycle:
+ * NORMAL -> PROFIT_TARGET_REACHED -> CLOSING_ALL -> VERIFYING -> COMPLETED
+ */
+enum class HedgeCloseState(val badgeLabel: String) {
+    NORMAL("NORMAL"),
+    PROFIT_TARGET_REACHED("PROFIT TARGET REACHED"),
+    CLOSING_ALL("CLOSING ALL TRADES"),
+    VERIFYING("VERIFYING"),
+    COMPLETED("COMPLETED");
+
+    val isClosingOrVerifying: Boolean
+        get() = this == PROFIT_TARGET_REACHED || this == CLOSING_ALL || this == VERIFYING
+
+    companion object {
+        fun fromRaw(raw: String?): HedgeCloseState =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: NORMAL
+    }
+}
+
+data class HedgeCycleCompletionSummary(
+    val basketId: String,
+    val symbol: String,
+    val closeReason: String,
+    val closedLegsCount: Int,
+    val targetProfitUsd: Double,
+    val finalRealizedPnlUsd: Double,
+    val completedAtEpochMs: Long = System.currentTimeMillis()
+)
+
+data class HedgePersistedCycleState(
+    val activeClosingBasketId: String? = null,
+    val activeClosingReason: String? = null,
+    val closeState: HedgeCloseState = HedgeCloseState.NORMAL,
+    val closeAttempts: Int = 0,
+    val lastCompletedCycle: HedgeCycleCompletionSummary? = null
+)
+
 enum class BrokerAccountMarginMode(val label: String) {
     HEDGING("Hedging Mode"),
     NETTING("Netting Mode")
@@ -104,6 +142,7 @@ object HedgeBotDefaults {
     const val BOT_KEY = "hedgebot:main"
     const val BOT_NAME = "HedgeBot"
     const val DEFAULT_MAGIC_NUMBER = 202602
+    const val DEFAULT_BASKET_TP_USD = 2.0
     const val DEFAULT_LOT_MULTIPLIER = 2.0
     const val DEFAULT_MAX_RATIO_CEILING = 10.0
     const val DEFAULT_MAX_HEDGE_LEGS = 5
@@ -113,6 +152,7 @@ object HedgeBotDefaults {
     const val DEFAULT_MAX_OPEN_POSITIONS = 10
     const val LOT_STEP = 0.01
     const val MIN_LOT = 0.01
+    val QUICK_PROFIT_TARGETS_USD = listOf(1.0, 2.0, 5.0, 10.0)
     val SUPPORTED_SYMBOLS = listOf("XAUUSD", "BTCUSDT", "ETHUSDT", "EURUSD", "GBPUSD", "USDJPY")
     val SUPPORTED_TIMEFRAMES = listOf(
         ChartTimeframe.M1,
@@ -135,7 +175,7 @@ data class HedgeBotConfig(
     val triggerUnit: HedgeTriggerUnit = HedgeTriggerUnit.POINTS,
     val anchorMode: HedgeAnchorMode = HedgeAnchorMode.LATEST_LEG,
     val maxHedgeLegs: Int = HedgeBotDefaults.DEFAULT_MAX_HEDGE_LEGS,
-    val basketTpUsd: Double = 5.0,
+    val basketTpUsd: Double = HedgeBotDefaults.DEFAULT_BASKET_TP_USD,
     val basketMaxLossUsd: Double = 100.0,
     val lotRatioPreset: HedgeLotRatioPreset = HedgeLotRatioPreset.RATIO_2_0X,
     val customLotRatio: Double = HedgeBotDefaults.DEFAULT_LOT_MULTIPLIER,
@@ -219,7 +259,12 @@ data class HedgeActiveBasket(
     val lossProgressFraction: Float,
     val originalLotSize: Double = manualLeg?.lotSize ?: legs.firstOrNull()?.lotSize ?: 0.0,
     val currentLegNumber: Int = legs.size,
-    val totalAccountOpenPositions: Int = legs.size
+    val totalAccountOpenPositions: Int = legs.size,
+    val closedLegsRealizedPnlUsd: Double = 0.0,
+    val closedLegsCount: Int = 0,
+    val accountCurrency: String = "USD",
+    val currencyToUsdRate: Double = 1.0,
+    val remainingProfitToTargetUsd: Double = 0.0
 ) {
     val totalLegs: Int get() = legs.size
     val manualCount: Int get() = legs.count { it.origin.equals("MANUAL", ignoreCase = true) || it.magicNumber == 0 }
@@ -266,7 +311,14 @@ data class HedgeBotRuntimeState(
     val lastSettingToast: String? = null,
     val lastEventMessage: String? = null,
     val isApplyingSetting: Boolean = false,
-    val chartOverlay: HedgeBotChartOverlay? = null
+    val chartOverlay: HedgeBotChartOverlay? = null,
+    val closeState: HedgeCloseState = HedgeCloseState.NORMAL,
+    val closeReason: String? = null,
+    val closeStatusMessage: String? = null,
+    val closeAttempts: Int = 0,
+    val remainingOpenLegsToClose: Int = 0,
+    val lastCompletedCycle: HedgeCycleCompletionSummary? = null,
+    val lastProfitLogSummary: String? = null
 )
 
 sealed interface HedgeBasketDecision {

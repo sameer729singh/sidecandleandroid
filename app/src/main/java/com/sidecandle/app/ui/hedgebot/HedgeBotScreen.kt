@@ -65,6 +65,8 @@ import com.sidecandle.app.hedgebot.HedgeBotConfig
 import com.sidecandle.app.hedgebot.HedgeBotEngine
 import com.sidecandle.app.hedgebot.HedgeBotPreset
 import com.sidecandle.app.hedgebot.HedgeBotStatus
+import com.sidecandle.app.hedgebot.HedgeCloseState
+import com.sidecandle.app.hedgebot.HedgeCycleCompletionSummary
 import com.sidecandle.app.hedgebot.HedgeEditValidation
 import com.sidecandle.app.ui.SideCandleUiState
 import com.sidecandle.app.ui.components.tabular
@@ -290,6 +292,11 @@ fun HedgeBotScreen(
                         lotMultiplier = cfg.effectiveLotRatio,
                         tpTargetUsd = cfg.basketTpUsd,
                         maxLossUsd = cfg.basketMaxLossUsd,
+                        closeState = hbState.closeState,
+                        closeStatusMessage = hbState.closeStatusMessage,
+                        closeAttempts = hbState.closeAttempts,
+                        remainingOpenLegsToClose = hbState.remainingOpenLegsToClose,
+                        lastCompletedCycle = hbState.lastCompletedCycle,
                         unattachedManualPositions = unattachedManualPositions,
                         onOpenManualSheet = { showManualSheet = true },
                         onAttachPosition = onAttachPosition
@@ -315,6 +322,7 @@ fun HedgeBotScreen(
                 ) {
                     Button(
                         onClick = { showManualSheet = true },
+                        enabled = !hbState.closeState.isClosingOrVerifying,
                         colors = ButtonDefaults.buttonColors(containerColor = HbEmerald, contentColor = Color.White),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
@@ -475,6 +483,11 @@ private fun ActiveBasketSummaryCard(
     lotMultiplier: Double,
     tpTargetUsd: Double,
     maxLossUsd: Double,
+    closeState: HedgeCloseState,
+    closeStatusMessage: String?,
+    closeAttempts: Int,
+    remainingOpenLegsToClose: Int,
+    lastCompletedCycle: HedgeCycleCompletionSummary?,
     unattachedManualPositions: List<BrokerPositionEntity>,
     onOpenManualSheet: () -> Unit,
     onAttachPosition: (BrokerPositionEntity) -> Unit
@@ -485,13 +498,52 @@ private fun ActiveBasketSummaryCard(
             .testTag("hedgebot_basket_card"),
         shape = RoundedCornerShape(18.dp),
         color = HbCardSurface,
-        border = BorderStroke(1.dp, HbHairline)
+        border = BorderStroke(
+            1.dp,
+            when {
+                closeState.isClosingOrVerifying -> HbAmber.copy(alpha = 0.65f)
+                closeState == HedgeCloseState.COMPLETED && basket == null -> HbEmerald.copy(alpha = 0.5f)
+                else -> HbHairline
+            }
+        )
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (basket == null) {
+                if (closeState == HedgeCloseState.COMPLETED && lastCompletedCycle != null) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = HbEmerald.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, HbEmerald.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth().testTag("hb_completed_cycle_banner")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Status: COMPLETED · ${lastCompletedCycle.basketId}",
+                                style = MaterialTheme.typography.labelMedium.tabular(),
+                                fontWeight = FontWeight.Bold,
+                                color = HbEmerald
+                            )
+                            Text(
+                                text = "All Hedging Trades: CLOSED (${lastCompletedCycle.closedLegsCount} leg(s))",
+                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                color = HbInkPrimary
+                            )
+                            Text(
+                                text = "Final Realized Profit: ${HedgeBotEngine.formatSignedUsd(lastCompletedCycle.finalRealizedPnlUsd)} (Target $${String.format(Locale.US, "%.2f", lastCompletedCycle.targetProfitUsd)})",
+                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (lastCompletedCycle.finalRealizedPnlUsd >= 0.0) HbEmerald else HbCoral
+                            )
+                        }
+                    }
+                }
+
                 Text(
                     text = "Active Basket (0 / $maxLegsLabel Legs · ${String.format(Locale.US, "%.2f", lotMultiplier)}x)",
                     style = MaterialTheme.typography.titleSmall,
@@ -499,7 +551,7 @@ private fun ActiveBasketSummaryCard(
                     color = HbInkPrimary
                 )
                 Text(
-                    text = "No hedged basket active. Place a manual trade on ${if (unattachedManualPositions.isNotEmpty()) "your chart or attach one below" else "your chart or tap Manual Trade Entry"} to start HedgeBot protection.",
+                    text = "No hedged basket active. Target Profit: $${String.format(Locale.US, "%.2f", tpTargetUsd)}. Place a manual trade on ${if (unattachedManualPositions.isNotEmpty()) "your chart or attach one below" else "your chart or tap Manual Trade Entry"} to start HedgeBot protection.",
                     style = MaterialTheme.typography.bodySmall,
                     color = HbSlateMuted
                 )
@@ -557,6 +609,42 @@ private fun ActiveBasketSummaryCard(
                 }
             } else {
                 val pnlColor = if (basket.netBasketPnlUsd >= 0.0) HbEmerald else HbCoral
+                val closeBadgeColor = when (closeState) {
+                    HedgeCloseState.NORMAL -> HbEmerald
+                    HedgeCloseState.PROFIT_TARGET_REACHED,
+                    HedgeCloseState.CLOSING_ALL,
+                    HedgeCloseState.VERIFYING -> HbAmber
+                    HedgeCloseState.COMPLETED -> HbEmerald
+                }
+
+                if (closeState.isClosingOrVerifying) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = HbAmber.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, HbAmber.copy(alpha = 0.55f)),
+                        modifier = Modifier.fillMaxWidth().testTag("hb_closing_status_banner")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = "Status: ${closeState.badgeLabel} (Attempt #$closeAttempts · $remainingOpenLegsToClose open)",
+                                style = MaterialTheme.typography.labelMedium.tabular(),
+                                fontWeight = FontWeight.Bold,
+                                color = HbAmber
+                            )
+                            closeStatusMessage?.let { msg ->
+                                Text(
+                                    text = msg,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = HbInkPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -564,15 +652,15 @@ private fun ActiveBasketSummaryCard(
                 ) {
                     Column {
                         Text(
-                            text = "Active Basket (Leg ${basket.currentLegNumber} / $maxLegsLabel · ${basket.manualCount} Manual + ${basket.botCount} Bot)",
+                            text = "Cycle ${basket.basketId} (Leg ${basket.currentLegNumber} / $maxLegsLabel · ${basket.manualCount}M + ${basket.botCount}B)",
                             style = MaterialTheme.typography.titleSmall.tabular(),
                             fontWeight = FontWeight.Bold,
                             color = HbInkPrimary
                         )
                         Text(
-                            text = "${basket.basketId} · Net Exp ${String.format(Locale.US, "%.2f", basket.netExposureLots)} lot · Spread ${basket.spreadPoints.toInt()} pts",
+                            text = "Status: ${closeState.badgeLabel} · Net Exp ${String.format(Locale.US, "%.2f", basket.netExposureLots)} lot · Spread ${basket.spreadPoints.toInt()} pts",
                             style = MaterialTheme.typography.labelSmall.tabular(),
-                            color = if (basket.spreadSafe) HbSlateMuted else HbAmber
+                            color = if (closeState.isClosingOrVerifying) closeBadgeColor else if (basket.spreadSafe) HbSlateMuted else HbAmber
                         )
                     }
                     Text(
@@ -583,7 +671,7 @@ private fun ActiveBasketSummaryCard(
                     )
                 }
 
-                // Multi-leg Basket Metrics Summary
+                // Multi-leg Basket Metrics Summary (Live Target, Remaining, Fees, Realized)
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = HbElevated,
@@ -595,6 +683,46 @@ private fun ActiveBasketSummaryCard(
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(
+                                text = "Target Profit: $${String.format(Locale.US, "%.2f", tpTargetUsd)}",
+                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                color = HbEmerald,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Remaining: $${String.format(Locale.US, "%.2f", basket.remainingProfitToTargetUsd)}",
+                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                color = if (basket.remainingProfitToTargetUsd <= 0.0) HbEmerald else HbAmber,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(
+                                text = "Floating P/L: ${HedgeBotEngine.formatSignedUsd(basket.floatingPnlUsd)}",
+                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                color = if (basket.floatingPnlUsd >= 0.0) HbEmerald else HbCoral
+                            )
+                            Text(
+                                text = "Swap/Comm: ${HedgeBotEngine.formatSignedUsd(basket.totalSwapUsd + basket.totalCommissionUsd)}",
+                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                color = HbInkSecondary
+                            )
+                        }
+                        if (basket.closedLegsCount > 0) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(
+                                    text = "Prior Realized (${basket.closedLegsCount} closed)",
+                                    style = MaterialTheme.typography.labelSmall.tabular(),
+                                    color = HbInkSecondary
+                                )
+                                Text(
+                                    text = HedgeBotEngine.formatSignedUsd(basket.closedLegsRealizedPnlUsd),
+                                    style = MaterialTheme.typography.labelSmall.tabular(),
+                                    color = if (basket.closedLegsRealizedPnlUsd >= 0.0) HbEmerald else HbCoral
+                                )
+                            }
+                        }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(
                                 text = "Original Lot: ${String.format(Locale.US, "%.2f", basket.originalLotSize)}",
@@ -615,7 +743,7 @@ private fun ActiveBasketSummaryCard(
                                 color = HbInkSecondary
                             )
                             Text(
-                                text = "Active Positions: ${basket.totalLegs}",
+                                text = "Active Hedging Legs: ${basket.totalLegs}",
                                 style = MaterialTheme.typography.labelSmall.tabular(),
                                 color = HbInkSecondary
                             )
@@ -627,13 +755,15 @@ private fun ActiveBasketSummaryCard(
                                 color = HbInkSecondary
                             )
                             Text(
-                                text = if (basket.nextLotSize > 0.0 && basket.nextDirection != null) {
+                                text = if (closeState.isClosingOrVerifying) {
+                                    "Next: BLOCKED (Closing)"
+                                } else if (basket.nextLotSize > 0.0 && basket.nextDirection != null) {
                                     "Next: ${basket.nextDirection} ${String.format(Locale.US, "%.2f", basket.nextLotSize)}"
                                 } else {
                                     "Next: Capped"
                                 },
                                 style = MaterialTheme.typography.labelSmall.tabular(),
-                                color = HbAmber,
+                                color = if (closeState.isClosingOrVerifying) HbCoral else HbAmber,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -643,8 +773,8 @@ private fun ActiveBasketSummaryCard(
                 // Dual TP / Max Loss progress bars
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Loss Buffer (-$${String.format(Locale.US, "%.0f", maxLossUsd)})", style = MaterialTheme.typography.labelSmall.tabular(), color = HbCoral)
-                        Text("TP Target (+$${String.format(Locale.US, "%.0f", tpTargetUsd)})", style = MaterialTheme.typography.labelSmall.tabular(), color = HbEmerald)
+                        Text("Loss Buffer (-$${String.format(Locale.US, "%.2f", maxLossUsd)})", style = MaterialTheme.typography.labelSmall.tabular(), color = HbCoral)
+                        Text("Target Profit (+$${String.format(Locale.US, "%.2f", tpTargetUsd)})", style = MaterialTheme.typography.labelSmall.tabular(), color = HbEmerald)
                     }
                     LinearProgressIndicator(
                         progress = { if (basket.netBasketPnlUsd >= 0) basket.tpProgressFraction else basket.lossProgressFraction },

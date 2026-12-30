@@ -1150,7 +1150,11 @@ class ExnessDirectClient(
                             profit = p.optString("profit", p.optString("unrealized_pnl", "0.00")),
                             state = p.optString("state", "open"),
                             createTime = p.optString("create_time", ""),
-                            comment = p.optString("comment", "")
+                            comment = p.optString("comment", ""),
+                            swap = p.optJSONObject("swap")?.optString("amount", "0.00")
+                                ?: p.optString("swap", "0.00"),
+                            commission = p.optJSONObject("commission")?.optString("amount", "0.00")
+                                ?: p.optString("commission", "0.00")
                         )
                     )
                 }
@@ -1220,6 +1224,10 @@ class ExnessDirectClient(
                     val deal = entry.optJSONObject("deal") ?: entry
                     val profitVal = deal.optJSONObject("profit")?.optString("amount", "0.00")
                         ?: deal.optString("profit", "0.00")
+                    val swapVal = deal.optJSONObject("swap")?.optString("amount", "0.00")
+                        ?: deal.optString("swap", "0.00")
+                    val commVal = deal.optJSONObject("commission")?.optString("amount", "0.00")
+                        ?: deal.optString("commission", "0.00")
                     add(
                         ExnessDealItem(
                             dealId = deal.optString("deal_id", deal.optString("id", "")),
@@ -1228,7 +1236,10 @@ class ExnessDirectClient(
                             volume = deal.optString("volume", ""),
                             price = deal.optString("price", ""),
                             profit = profitVal,
-                            time = entry.optString("event_time", deal.optString("create_time", deal.optString("time", "")))
+                            time = entry.optString("event_time", deal.optString("create_time", deal.optString("time", ""))),
+                            positionId = deal.optString("position_id", ""),
+                            swap = swapVal,
+                            commission = commVal
                         )
                     )
                 }

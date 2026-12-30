@@ -256,13 +256,25 @@ class BrokerEngine(
         )
     }
 
+    fun resolveAccountCurrencyToUsdRate(): Double {
+        val repo = exnessRepositoryProvider() ?: return 1.0
+        val currency = repo.state.value.accountInfo?.currency.orEmpty()
+        return com.sidecandle.app.hedgebot.HedgeBotEngine.resolveAccountCurrencyToUsdRate(currency) { pair ->
+            getLiveQuote(pair)?.lastPrice?.takeIf { it.isFinite() && it > 0.0 }
+        }
+    }
+
     suspend fun reconcileWithExnessState(exState: ExnessApiUiState): Int = mutex.withLock {
         val connected = exState.isConnected && exState.exnessAuthenticated && exState.lastSyncMs > 0L
         if (!connected) return 0
+        val fxRate = com.sidecandle.app.hedgebot.HedgeBotEngine.resolveAccountCurrencyToUsdRate(
+            exState.accountInfo?.currency.orEmpty()
+        ) { pair -> getLiveQuote(pair)?.lastPrice?.takeIf { it.isFinite() && it > 0.0 } }
         positionManager.reconcileWithExness(
             exnessOpenPositions = exState.openPositions,
             exnessDeals = exState.dealsHistory,
-            lastSyncMs = exState.lastSyncMs
+            lastSyncMs = exState.lastSyncMs,
+            currencyToUsdRate = fxRate
         )
     }
 
@@ -398,40 +410,281 @@ class BrokerEngine(
         BrokerModifyResult(true, "Attached #${pos.brokerOrderId} to basket ${basketId ?: "none"}.")
     }
 
+    data class BasketLegCloseOutcome(
+        val positionId: Long,
+        val ticketId: String,
+        val direction: String,
+        val lotSize: Double,
+        val confirmedClosed: Boolean,
+        val pendingVerification: Boolean,
+        val realizedPnlUsd: Double,
+        val status: String,
+        val message: String
+    )
+
+    data class BasketCloseExecutionReport(
+        val basketId: String,
+        val attemptedLegs: Int,
+        val confirmedClosedCount: Int,
+        val remainingOpenLegs: Int,
+        val totalRealizedPnlUsd: Double,
+        val legOutcomes: List<BasketLegCloseOutcome>
+    ) {
+        val allClosed: Boolean get() = remainingOpenLegs == 0
+    }
+
     suspend fun closeByBasket(
         basketId: String,
         @Suppress("UNUSED_PARAMETER") useCloseBy: Boolean = true,
         reasonLabel: String = "Basket Close"
-    ): Pair<Int, Double> = mutex.withLock {
-        val repo = exnessRepositoryProvider() ?: return 0 to 0.0
-        if (!repo.isTradingReady) return 0 to 0.0
-        val legs = positionManager.getOpenPositions().filter { it.basketId == basketId }
+    ): Pair<Int, Double> {
+        val report = closeBasketLegsVerified(basketId = basketId, reasonLabel = reasonLabel, magicNumberFilter = null)
+        return report.confirmedClosedCount to report.totalRealizedPnlUsd
+    }
+
+    suspend fun closeBasketLegsVerified(
+        basketId: String,
+        reasonLabel: String = "Basket Close",
+        magicNumberFilter: Int? = null,
+        liveMarksById: Map<Long, LivePositionMark> = emptyMap()
+    ): BasketCloseExecutionReport = mutex.withLock {
+        val repo = exnessRepositoryProvider()
+        if (repo == null || !repo.isTradingReady) {
+            val openNow = positionManager.getOpenPositions().filter {
+                it.basketId == basketId && matchesMagicFilter(it, magicNumberFilter)
+            }
+            return BasketCloseExecutionReport(
+                basketId = basketId,
+                attemptedLegs = 0,
+                confirmedClosedCount = 0,
+                remainingOpenLegs = openNow.size,
+                totalRealizedPnlUsd = 0.0,
+                legOutcomes = openNow.map { leg ->
+                    BasketLegCloseOutcome(
+                        positionId = leg.id,
+                        ticketId = leg.brokerOrderId,
+                        direction = leg.direction,
+                        lotSize = leg.lotSize,
+                        confirmedClosed = false,
+                        pendingVerification = false,
+                        realizedPnlUsd = 0.0,
+                        status = "DISCONNECTED",
+                        message = "Exness API disconnected; cannot close #${leg.brokerOrderId}."
+                    )
+                }
+            )
+        }
+
+        val fxRate = com.sidecandle.app.hedgebot.HedgeBotEngine.resolveAccountCurrencyToUsdRate(
+            repo.state.value.accountInfo?.currency.orEmpty()
+        ) { pair -> getLiveQuote(pair)?.lastPrice?.takeIf { it.isFinite() && it > 0.0 } }
+
+        val legs = positionManager.getOpenPositions()
+            .filter { it.basketId == basketId && matchesMagicFilter(it, magicNumberFilter) }
+            .map { leg ->
+                val mark = liveMarksById[leg.id]
+                if (mark != null) {
+                    leg.copy(
+                        currentPrice = mark.currentPrice,
+                        floatingPnlUsd = mark.floatingPnlUsd,
+                        updatedAtEpochMs = maxOf(leg.updatedAtEpochMs, mark.updatedAtEpochMs)
+                    )
+                } else {
+                    leg
+                }
+            }
+        if (legs.isEmpty()) {
+            return BasketCloseExecutionReport(
+                basketId = basketId,
+                attemptedLegs = 0,
+                confirmedClosedCount = 0,
+                remainingOpenLegs = 0,
+                totalRealizedPnlUsd = 0.0,
+                legOutcomes = emptyList()
+            )
+        }
+
+        val outcomes = mutableListOf<BasketLegCloseOutcome>()
         var closedCount = 0
         var totalPnl = 0.0
-        var sawAlreadyClosed = false
+        var needsBrokerRefresh = false
+
         for (leg in legs) {
-            val ticket = leg.brokerOrderId.ifBlank { continue }
-            val res = repo.closePosition(ticket, volume = null, instrumentLabel = leg.symbol)
-            if (res.isSuccess) {
-                val pnl = leg.floatingPnlUsd
-                positionManager.markPositionClosed(leg, leg.currentPrice, pnl, "$reasonLabel #$ticket")
-                closedCount++
-                totalPnl += pnl
-            } else if (PositionManager.isAlreadyClosedOnBrokerError(res.exceptionOrNull()?.message)) {
-                sawAlreadyClosed = true
-            }
-        }
-        if (sawAlreadyClosed && repo.refreshBalance().isSuccess) {
-            val latest = repo.state.value
-            if (latest.isConnected && latest.exnessAuthenticated && latest.lastSyncMs > 0L) {
-                positionManager.reconcileWithExness(
-                    exnessOpenPositions = latest.openPositions,
-                    exnessDeals = latest.dealsHistory,
-                    lastSyncMs = latest.lastSyncMs
+            val ticket = leg.brokerOrderId.trim()
+            if (ticket.isBlank()) {
+                outcomes.add(
+                    BasketLegCloseOutcome(
+                        positionId = leg.id,
+                        ticketId = "",
+                        direction = leg.direction,
+                        lotSize = leg.lotSize,
+                        confirmedClosed = false,
+                        pendingVerification = false,
+                        realizedPnlUsd = 0.0,
+                        status = "MISSING_TICKET",
+                        message = "Position id=${leg.id} is missing an Exness ticket ID."
+                    )
                 )
+                continue
+            }
+
+            val res = repo.closePosition(ticket, volume = null, instrumentLabel = leg.symbol)
+            res.fold(
+                onSuccess = { out ->
+                    val statusLower = out.status.trim().lowercase(Locale.US)
+                    val snapshotConfirmsAbsent = out.openPositions != null &&
+                        out.openPositions.none { it.positionId.trim() == ticket }
+                    val isConfirmed = out.ok && (statusLower == "confirmed" || snapshotConfirmsAbsent)
+                    val isPending = out.ok && !isConfirmed && statusLower == "pending"
+
+                    if (isConfirmed) {
+                        val exitPrice = getLiveQuote(leg.symbol)?.let {
+                            ExecutionEngine.resolveExitPrice(leg, it)
+                        } ?: leg.currentPrice
+                        // Compute realized P/L including swap & commission (converted only at Exness boundary)
+                        val legNetPnl = round((leg.floatingPnlUsd + leg.swapUsd + leg.commissionUsd) * 100.0) / 100.0
+                        positionManager.markPositionClosed(
+                            leg,
+                            exitPrice,
+                            legNetPnl,
+                            "$reasonLabel #$ticket (${out.status.uppercase(Locale.US)})"
+                        )
+                        closedCount++
+                        totalPnl += legNetPnl
+                        outcomes.add(
+                            BasketLegCloseOutcome(
+                                positionId = leg.id,
+                                ticketId = ticket,
+                                direction = leg.direction,
+                                lotSize = leg.lotSize,
+                                confirmedClosed = true,
+                                pendingVerification = false,
+                                realizedPnlUsd = legNetPnl,
+                                status = out.status.uppercase(Locale.US),
+                                message = out.message.ifBlank { "Closed #$ticket (${out.status})." }
+                            )
+                        )
+                    } else if (isPending) {
+                        // Do NOT mark closed yet! Leave open so VERIFYING step confirms against broker snapshot.
+                        needsBrokerRefresh = true
+                        outcomes.add(
+                            BasketLegCloseOutcome(
+                                positionId = leg.id,
+                                ticketId = ticket,
+                                direction = leg.direction,
+                                lotSize = leg.lotSize,
+                                confirmedClosed = false,
+                                pendingVerification = true,
+                                realizedPnlUsd = 0.0,
+                                status = "PENDING",
+                                message = out.message.ifBlank { "Close pending broker confirmation for #$ticket." }
+                            )
+                        )
+                    } else {
+                        needsBrokerRefresh = true
+                        outcomes.add(
+                            BasketLegCloseOutcome(
+                                positionId = leg.id,
+                                ticketId = ticket,
+                                direction = leg.direction,
+                                lotSize = leg.lotSize,
+                                confirmedClosed = false,
+                                pendingVerification = false,
+                                realizedPnlUsd = 0.0,
+                                status = out.status.uppercase(Locale.US).ifBlank { "REJECTED" },
+                                message = out.message.ifBlank { "Broker rejected close for #$ticket." }
+                            )
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    val errMsg = err.message ?: "Exness close request failed."
+                    if (PositionManager.isAlreadyClosedOnBrokerError(errMsg)) {
+                        needsBrokerRefresh = true
+                    }
+                    outcomes.add(
+                        BasketLegCloseOutcome(
+                            positionId = leg.id,
+                            ticketId = ticket,
+                            direction = leg.direction,
+                            lotSize = leg.lotSize,
+                            confirmedClosed = false,
+                            pendingVerification = PositionManager.isAlreadyClosedOnBrokerError(errMsg),
+                            realizedPnlUsd = 0.0,
+                            status = if (PositionManager.isAlreadyClosedOnBrokerError(errMsg)) "VERIFY_ABSENT" else "FAILED",
+                            message = errMsg
+                        )
+                    )
+                }
+            )
+        }
+
+        // Refresh broker snapshot and reconcile when any leg was pending/already-closed or failed
+        if (needsBrokerRefresh) {
+            val refreshed = repo.refreshBalance().isSuccess
+            if (refreshed) {
+                repo.refreshDeals()
+                val latest = repo.state.value
+                if (latest.isConnected && latest.exnessAuthenticated && latest.lastSyncMs > 0L) {
+                    val reconciled = positionManager.reconcileWithExness(
+                        exnessOpenPositions = latest.openPositions,
+                        exnessDeals = latest.dealsHistory,
+                        lastSyncMs = latest.lastSyncMs,
+                        currencyToUsdRate = fxRate
+                    )
+                    closedCount += reconciled
+                }
             }
         }
-        closedCount to (round(totalPnl * 100.0) / 100.0)
+
+        val remainingOpen = positionManager.getOpenPositions().filter {
+            it.basketId == basketId && matchesMagicFilter(it, magicNumberFilter)
+        }
+        BasketCloseExecutionReport(
+            basketId = basketId,
+            attemptedLegs = legs.size,
+            confirmedClosedCount = closedCount,
+            remainingOpenLegs = remainingOpen.size,
+            totalRealizedPnlUsd = round(totalPnl * 100.0) / 100.0,
+            legOutcomes = outcomes
+        )
+    }
+
+    /**
+     * Queries the broker snapshot & reconciles local positions to verify whether zero open legs
+     * remain for [basketId]. Returns the count of still-open legs (0 = verified all closed).
+     */
+    suspend fun verifyBasketClosedOnBroker(
+        basketId: String,
+        magicNumberFilter: Int? = null
+    ): Int = mutex.withLock {
+        val repo = exnessRepositoryProvider()
+        if (repo != null && repo.isTradingReady) {
+            val refreshed = repo.refreshBalance().isSuccess
+            if (refreshed) {
+                repo.refreshDeals()
+                val latest = repo.state.value
+                if (latest.isConnected && latest.exnessAuthenticated && latest.lastSyncMs > 0L) {
+                    val fxRate = com.sidecandle.app.hedgebot.HedgeBotEngine.resolveAccountCurrencyToUsdRate(
+                        latest.accountInfo?.currency.orEmpty()
+                    ) { pair -> getLiveQuote(pair)?.lastPrice?.takeIf { it.isFinite() && it > 0.0 } }
+                    positionManager.reconcileWithExness(
+                        exnessOpenPositions = latest.openPositions,
+                        exnessDeals = latest.dealsHistory,
+                        lastSyncMs = latest.lastSyncMs,
+                        currencyToUsdRate = fxRate
+                    )
+                }
+            }
+        }
+        positionManager.getOpenPositions().count {
+            it.basketId == basketId && matchesMagicFilter(it, magicNumberFilter)
+        }
+    }
+
+    private fun matchesMagicFilter(pos: BrokerPositionEntity, magicNumberFilter: Int?): Boolean {
+        if (magicNumberFilter == null) return true
+        return pos.magicNumber == 0 || pos.origin.equals("MANUAL", ignoreCase = true) || pos.magicNumber == magicNumberFilter
     }
 
     fun cancelPendingOrder(orderId: String): BrokerModifyResult {

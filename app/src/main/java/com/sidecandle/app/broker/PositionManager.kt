@@ -157,11 +157,13 @@ class PositionManager(
     suspend fun reconcileWithExness(
         exnessOpenPositions: List<ExnessPosition>,
         exnessDeals: List<ExnessDealItem>,
-        lastSyncMs: Long
+        lastSyncMs: Long,
+        currencyToUsdRate: Double = 1.0
     ): Int {
         if (lastSyncMs <= 0L) return 0
         val roomOpen = getOpenPositions()
         if (roomOpen.isEmpty()) return 0
+        val safeRate = currencyToUsdRate.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
 
         val openByTicket = exnessOpenPositions
             .filter { it.positionId.isNotBlank() && !it.state.equals("closed", ignoreCase = true) }
@@ -177,8 +179,14 @@ class PositionManager(
             val deal = matchClosingDeal(pos, exnessDeals)
             val exitPrice = deal?.price?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
                 ?: pos.currentPrice
-            val realizedPnl = deal?.profit?.toDoubleOrNull()?.takeIf { it.isFinite() }
-                ?: pos.floatingPnlUsd
+            val dealProfitUsd = deal?.profit?.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { it * safeRate }
+            val dealSwapUsd = deal?.swap?.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { it * safeRate } ?: 0.0
+            val dealCommUsd = deal?.commission?.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { it * safeRate } ?: 0.0
+            val realizedPnl = if (dealProfitUsd != null) {
+                kotlin.math.round((dealProfitUsd + dealSwapUsd + dealCommUsd) * 100.0) / 100.0
+            } else {
+                kotlin.math.round((pos.floatingPnlUsd + pos.swapUsd + pos.commissionUsd) * 100.0) / 100.0
+            }
             val note = if (deal != null) {
                 "Closed externally on Exness (deal #${deal.dealId})"
             } else {
@@ -188,7 +196,7 @@ class PositionManager(
             closedCount++
         }
 
-        // Sync external modifications (partial close volume, SL/TP changes) on positions still open
+        // Sync external modifications (partial close volume, SL/TP, swap/commission) on positions still open
         for (pos in roomOpen) {
             if (!pos.executionMethod.equals(BrokerExecutionMode.EXNESS_API.name, ignoreCase = true)) continue
             val ticket = pos.brokerOrderId.trim()
@@ -206,14 +214,24 @@ class PositionManager(
             } else {
                 exPos.takeProfitPrice.toDoubleOrNull()?.takeIf { it > 0.0 }
             }
+            val newSwapUsd = exPos.swap.toDoubleOrNull()?.takeIf { it.isFinite() }?.let {
+                kotlin.math.round(it * safeRate * 100.0) / 100.0
+            } ?: pos.swapUsd
+            val newCommUsd = exPos.commission.toDoubleOrNull()?.takeIf { it.isFinite() }?.let {
+                kotlin.math.round(it * safeRate * 100.0) / 100.0
+            } ?: pos.commissionUsd
             val lotChanged = abs(newLot - pos.lotSize) > 1e-6
             val slChanged = newSl != pos.stopLoss
             val tpChanged = newTp != pos.takeProfit
-            if (lotChanged || slChanged || tpChanged) {
+            val swapChanged = abs(newSwapUsd - pos.swapUsd) > 1e-4
+            val commChanged = abs(newCommUsd - pos.commissionUsd) > 1e-4
+            if (lotChanged || slChanged || tpChanged || swapChanged || commChanged) {
                 val updated = pos.copy(
                     lotSize = newLot,
                     stopLoss = newSl,
                     takeProfit = newTp,
+                    swapUsd = newSwapUsd,
+                    commissionUsd = newCommUsd,
                     brokerResponse = "Synced from Exness",
                     updatedAtEpochMs = System.currentTimeMillis()
                 )
@@ -254,7 +272,8 @@ class PositionManager(
             if (deals.isEmpty()) return null
             val ticket = position.brokerOrderId.trim()
             if (ticket.isEmpty()) return null
-            return deals.firstOrNull { it.dealId.trim() == ticket }
+            return deals.firstOrNull { it.positionId.trim() == ticket }
+                ?: deals.firstOrNull { it.dealId.trim() == ticket }
         }
 
         /** Detects broker rejection messages meaning the position was already closed externally. */

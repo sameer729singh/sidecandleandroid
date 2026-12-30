@@ -96,7 +96,9 @@ data class ExnessPosition(
     val profit: String = "0.00",
     val state: String = "open",
     val createTime: String = "",
-    val comment: String = ""
+    val comment: String = "",
+    val swap: String = "0.00",
+    val commission: String = "0.00"
 )
 
 data class ExnessOrder(
@@ -117,7 +119,10 @@ data class ExnessDealItem(
     val volume: String = "",
     val price: String = "",
     val profit: String = "0.00",
-    val time: String = ""
+    val time: String = "",
+    val positionId: String = "",
+    val swap: String = "0.00",
+    val commission: String = "0.00"
 )
 
 data class ExnessDiagnosticCheck(

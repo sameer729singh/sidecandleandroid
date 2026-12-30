@@ -18,6 +18,7 @@ class HedgeBotPreferencesStore(private val context: Context) {
     private object Keys {
         val CONFIG_JSON = stringPreferencesKey("hedgebot_config_json")
         val PRESETS_JSON = stringPreferencesKey("hedgebot_presets_json")
+        val CYCLE_STATE_JSON = stringPreferencesKey("hedgebot_cycle_state_json")
     }
 
     val configFlow: Flow<HedgeBotConfig> = context.hedgeBotDataStore.data.map { prefs ->
@@ -28,9 +29,19 @@ class HedgeBotPreferencesStore(private val context: Context) {
         decodePresets(prefs[Keys.PRESETS_JSON])
     }
 
+    val cycleStateFlow: Flow<HedgePersistedCycleState> = context.hedgeBotDataStore.data.map { prefs ->
+        decodeCycleState(prefs[Keys.CYCLE_STATE_JSON])
+    }
+
     suspend fun saveConfig(config: HedgeBotConfig) {
         context.hedgeBotDataStore.edit { prefs ->
             prefs[Keys.CONFIG_JSON] = encodeConfig(config).toString()
+        }
+    }
+
+    suspend fun saveCycleState(cycleState: HedgePersistedCycleState) {
+        context.hedgeBotDataStore.edit { prefs ->
+            prefs[Keys.CYCLE_STATE_JSON] = encodeCycleState(cycleState).toString()
         }
     }
 
@@ -49,6 +60,55 @@ class HedgeBotPreferencesStore(private val context: Context) {
             }
             prefs[Keys.PRESETS_JSON] = arr.toString()
         }
+    }
+
+    private fun encodeCycleState(s: HedgePersistedCycleState): JSONObject = JSONObject().apply {
+        if (!s.activeClosingBasketId.isNullOrBlank()) put("activeClosingBasketId", s.activeClosingBasketId)
+        if (!s.activeClosingReason.isNullOrBlank()) put("activeClosingReason", s.activeClosingReason)
+        put("closeState", s.closeState.name)
+        put("closeAttempts", s.closeAttempts)
+        s.lastCompletedCycle?.let { c ->
+            put(
+                "lastCompletedCycle",
+                JSONObject().apply {
+                    put("basketId", c.basketId)
+                    put("symbol", c.symbol)
+                    put("closeReason", c.closeReason)
+                    put("closedLegsCount", c.closedLegsCount)
+                    put("targetProfitUsd", c.targetProfitUsd)
+                    put("finalRealizedPnlUsd", c.finalRealizedPnlUsd)
+                    put("completedAtEpochMs", c.completedAtEpochMs)
+                }
+            )
+        }
+    }
+
+    private fun decodeCycleState(raw: String?): HedgePersistedCycleState {
+        if (raw.isNullOrBlank()) return HedgePersistedCycleState()
+        return runCatching {
+            val o = JSONObject(raw)
+            val completedObj = o.optJSONObject("lastCompletedCycle")
+            val completed = completedObj?.let { c ->
+                val bId = c.optString("basketId", "")
+                if (bId.isBlank()) null
+                else HedgeCycleCompletionSummary(
+                    basketId = bId,
+                    symbol = c.optString("symbol", "XAUUSD"),
+                    closeReason = c.optString("closeReason", "TP"),
+                    closedLegsCount = c.optInt("closedLegsCount", 0),
+                    targetProfitUsd = c.optDouble("targetProfitUsd", HedgeBotDefaults.DEFAULT_BASKET_TP_USD),
+                    finalRealizedPnlUsd = c.optDouble("finalRealizedPnlUsd", 0.0),
+                    completedAtEpochMs = c.optLong("completedAtEpochMs", 0L)
+                )
+            }
+            HedgePersistedCycleState(
+                activeClosingBasketId = o.optString("activeClosingBasketId", "").takeIf { it.isNotBlank() },
+                activeClosingReason = o.optString("activeClosingReason", "").takeIf { it.isNotBlank() },
+                closeState = HedgeCloseState.fromRaw(o.optString("closeState")),
+                closeAttempts = o.optInt("closeAttempts", 0).coerceAtLeast(0),
+                lastCompletedCycle = completed
+            )
+        }.getOrDefault(HedgePersistedCycleState())
     }
 
     private fun encodeConfig(c: HedgeBotConfig): JSONObject = JSONObject().apply {
@@ -96,7 +156,8 @@ class HedgeBotPreferencesStore(private val context: Context) {
                 triggerUnit = HedgeTriggerUnit.fromRaw(o.optString("triggerUnit")),
                 anchorMode = HedgeAnchorMode.fromRaw(o.optString("anchorMode")),
                 maxHedgeLegs = safeMaxLegs,
-                basketTpUsd = o.optDouble("basketTpUsd", 5.0).takeIf { it.isFinite() && it > 0.0 } ?: 5.0,
+                basketTpUsd = o.optDouble("basketTpUsd", HedgeBotDefaults.DEFAULT_BASKET_TP_USD)
+                    .takeIf { it.isFinite() && it > 0.0 } ?: HedgeBotDefaults.DEFAULT_BASKET_TP_USD,
                 basketMaxLossUsd = o.optDouble("basketMaxLossUsd", 100.0).takeIf { it.isFinite() && it > 0.0 } ?: 100.0,
                 lotRatioPreset = HedgeLotRatioPreset.fromRaw(o.optString("lotRatioPreset")),
                 customLotRatio = o.optDouble("customLotRatio", HedgeBotDefaults.DEFAULT_LOT_MULTIPLIER)
