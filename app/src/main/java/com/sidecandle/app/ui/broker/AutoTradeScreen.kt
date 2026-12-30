@@ -1074,8 +1074,10 @@ fun AutoTradeScreen(
                             )
                         }
                         Text(
-                            text = if (basket != null) {
-                                "${basket.totalLegs}/${hb.config.effectiveMaxLegs} legs · ${com.sidecandle.app.hedgebot.HedgeBotEngine.formatSignedUsd(basket.netBasketPnlUsd)} · ${basket.symbol}"
+                            text = if (hb.activeBaskets.size > 1) {
+                                "${hb.activeBaskets.size} groups · ${hb.allTrackedLegs.size} open legs · ${com.sidecandle.app.hedgebot.HedgeBotEngine.formatSignedUsd(hb.activeBaskets.sumOf { it.netBasketPnlUsd })}"
+                            } else if (basket != null) {
+                                "${basket.totalLegs}/${hb.config.formatMaxLegsLabel()} legs · ${com.sidecandle.app.hedgebot.HedgeBotEngine.formatSignedUsd(basket.netBasketPnlUsd)} · ${basket.symbol}"
                             } else {
                                 "Manual Entry · Auto Hedge · ${hb.config.symbol} · ${hb.config.formatTriggerLabel()}"
                             },

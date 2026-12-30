@@ -549,7 +549,7 @@ internal fun HedgeBotDiagramCard(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "Legs 2–${config.effectiveMaxLegs} · BOT",
+                            text = "Legs 2–${config.formatMaxLegsLabel()} · BOT",
                             style = MaterialTheme.typography.labelSmall.tabular(),
                             fontWeight = FontWeight.Bold,
                             color = HbEmerald

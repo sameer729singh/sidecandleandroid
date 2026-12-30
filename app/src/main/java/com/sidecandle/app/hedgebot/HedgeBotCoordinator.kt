@@ -60,18 +60,19 @@ class HedgeBotCoordinator(
     @Volatile
     private var cachedClosedPositions: List<BrokerPositionEntity> = emptyList()
 
-    @Volatile
-    private var lastAutoHedgeAttemptMs = 0L
+    private val lastAutoHedgeAttemptMsByBasket = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private val lastProfitLogMsByBasket = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private val lastLoggedProfitSignatureByBasket = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     @Volatile
-    private var lastProfitLogMs = 0L
-
-    @Volatile
-    private var lastLoggedProfitSignature = ""
+    private var hasLiveOpenPositionsEmission = false
 
     @Volatile
     private var initialized = false
 
+    private val basketSeqCounter = java.util.concurrent.atomic.AtomicInteger(1)
     private val isClosingTaskRunning = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private val closeController = HedgeBotCloseController(
@@ -209,6 +210,7 @@ class HedgeBotCoordinator(
         _state.update { cur ->
             cur.copy(
                 closeState = closeState,
+                activeClosingBasketId = closeController.activeClosingBasketId,
                 closeReason = closeReason,
                 closeStatusMessage = statusMessage,
                 closeAttempts = attempts,
@@ -251,14 +253,16 @@ class HedgeBotCoordinator(
                     scheduleCloseBasket(
                         basketId = closingId,
                         closeReason = closeController.activeClosingReason ?: "TP",
-                        netPnlUsd = _state.value.activeBasket?.netBasketPnlUsd ?: 0.0
+                        netPnlUsd = _state.value.activeBaskets.firstOrNull { it.basketId == closingId }?.netBasketPnlUsd
+                            ?: _state.value.activeBasket?.netBasketPnlUsd
+                            ?: 0.0
                     )
                 }
             }
         }
 
-        // Keep activeBasket, chartOverlay, Auto-Detect Manual Leg 1, AND global profit monitoring synced
-        // across liveOpenPositions, closedBrokerPositions, config, and presets.
+        // Keep activeBaskets, allTrackedLegs, chartOverlay, Auto-Detect Manual Orders, AND global profit monitoring
+        // synced across ALL liveOpenPositions, closedBrokerPositions, config, and presets.
         scope.launch {
             combine(
                 orchestrator.liveOpenPositions,
@@ -268,6 +272,7 @@ class HedgeBotCoordinator(
             ) { openPositions, closedPositions, cfg, presets ->
                 Quad(openPositions, closedPositions, cfg, presets)
             }.collect { (openPositions, closedPositions, cfg, presets) ->
+                hasLiveOpenPositionsEmission = true
                 cachedOpenPositions = openPositions
                 cachedClosedPositions = closedPositions
                 val currencyInfo = resolveAccountCurrencyAndRate()
@@ -276,7 +281,7 @@ class HedgeBotCoordinator(
                 val quote = orchestrator.brokerEngine.getLiveQuote(cfg.symbol)
                 val spreadPts = quote?.spreadPoints ?: 0.0
                 val volSpec = resolveVolumeSpec(cfg.symbol)
-                val basket = HedgeBotEngine.buildActiveBasket(
+                val allBaskets = HedgeBotEngine.buildAllActiveBaskets(
                     config = cfg,
                     openPositions = openPositions,
                     currentSpreadPoints = spreadPts,
@@ -285,23 +290,38 @@ class HedgeBotCoordinator(
                     ask = quote?.ask,
                     volumeSpec = volSpec,
                     closedPositions = closedPositions,
-                    preferredBasketId = preferredId,
                     accountCurrency = currencyInfo.first,
-                    currencyToUsdRate = currencyInfo.second
+                    currencyToUsdRate = currencyInfo.second,
+                    includeAllSymbols = true,
+                    quoteLookup = ::liveQuoteTripleForSymbol
                 )
+                val primaryBasket = preferredId?.let { pref -> allBaskets.firstOrNull { it.basketId == pref } }
+                    ?: allBaskets.firstOrNull { InstrumentSymbolResolver.isSameInstrument(it.symbol, cfg.symbol) }
+                    ?: allBaskets.firstOrNull()
+                val allTrackedLegs = allBaskets
+                    .flatMap { it.trackedLegs }
+                    .sortedWith(compareBy({ it.openedAtEpochMs }, { it.ticketId }))
+                val unattached = openPositions
+                    .filter {
+                        !it.executionStatus.equals("CLOSED", ignoreCase = true) &&
+                            !it.executionStatus.equals("REJECTED", ignoreCase = true) &&
+                            it.basketId.isNullOrBlank() &&
+                            (it.origin.equals("MANUAL", ignoreCase = true) || it.magicNumber == 0)
+                    }
+                    .sortedWith(compareBy({ it.openedAtEpochMs }, { it.brokerOrderId }, { it.id }))
 
-                // Reset COMPLETED -> NORMAL when a brand-new cycle becomes active
-                if (basket != null && closeController.closeState == HedgeCloseState.COMPLETED &&
-                    basket.basketId != closeController.lastCompletedCycle?.basketId
+                // Reset COMPLETED -> NORMAL when another open hedging group is still active
+                if (primaryBasket != null && closeController.closeState == HedgeCloseState.COMPLETED &&
+                    primaryBasket.basketId != closeController.lastCompletedCycle?.basketId
                 ) {
-                    closeController.resetForNewCycleIfCompleted(basket.basketId, ::applyCloseStateToUi)
+                    closeController.resetForNewCycleIfCompleted(primaryBasket.basketId, ::applyCloseStateToUi)
                 }
 
-                val profitLog = basket?.let {
+                val profitLog = primaryBasket?.let {
                     HedgeBotEngine.formatProfitLogSummary(it, cfg, closeController.closeState)
                 }
                 _state.update { cur ->
-                    val status = HedgeBotEngine.resolveStatus(cfg, basket)
+                    val status = HedgeBotEngine.resolveStatus(cfg, primaryBasket)
                     val dupWarn = if (cfg.magicNumber in otherBotMagicProvider()) {
                         "Magic #${cfg.magicNumber} matches another bot — change to avoid clashes."
                     } else null
@@ -309,56 +329,62 @@ class HedgeBotCoordinator(
                         config = cfg,
                         presets = presets,
                         status = status,
-                        activeBasket = basket,
+                        activeBasket = primaryBasket,
+                        activeBaskets = allBaskets,
+                        allTrackedLegs = allTrackedLegs,
+                        unattachedOpenPositions = unattached,
+                        activeClosingBasketId = closeController.activeClosingBasketId,
                         marginMode = marginMode,
                         liveModeBlockedReason = if (isLiveModeProvider() && marginMode == BrokerAccountMarginMode.NETTING) {
                             "Netting Mode detected on connected account — opposite orders would close/reverse positions instead of hedging. Switch to a Hedging account to enable Live HedgeBot."
                         } else null,
                         duplicateMagicWarning = dupWarn,
-                        chartOverlay = HedgeBotEngine.buildChartOverlay(cfg, basket),
+                        chartOverlay = HedgeBotEngine.buildChartOverlay(cfg, primaryBasket),
                         lastProfitLogSummary = profitLog
                     )
                 }
 
-                if (basket != null) {
-                    maybeLogProfitSnapshot(basket, cfg, closeController.closeState)
-                    // Global profit monitoring: evaluate TP/MAX_LOSS even when ticks arrive via Exness WS
-                    // or when the user's chart is on another symbol or after setting changes!
-                    val bid = quote?.bid ?: 0.0
-                    val ask = quote?.ask ?: 0.0
+                // Monitor EVERY open hedging group independently for TP / MAX_LOSS (never only 1 group or 2 trades)
+                for (grp in allBaskets) {
+                    val grpCloseState = if (closeController.activeClosingBasketId == grp.basketId) {
+                        closeController.closeState
+                    } else {
+                        HedgeCloseState.NORMAL
+                    }
+                    maybeLogProfitSnapshot(grp, cfg, grpCloseState)
+                    val grpQuote = liveQuoteTripleForSymbol(grp.symbol)
+                    val bid = grpQuote?.first ?: 0.0
+                    val ask = grpQuote?.second ?: 0.0
                     val decision = HedgeBotEngine.evaluateBasketAction(
                         config = cfg,
-                        basket = basket,
+                        basket = grp,
                         bid = bid,
                         ask = ask,
-                        minLot = volSpec.minLot,
-                        closeState = closeController.closeState
+                        minLot = resolveVolumeSpec(grp.symbol).minLot,
+                        closeState = grpCloseState
                     )
                     if (decision is HedgeBasketDecision.CloseBasket) {
                         scheduleCloseBasket(decision.basketId, decision.closeReason, decision.netPnlUsd)
                     }
                 }
 
-                // Auto-detect unattached manual order (magicNumber == 0) when enabled, waiting, and NOT closing
-                val cur = _state.value
+                // Auto-detect ALL unattached manual orders on the configured pair (never just firstOrNull,
+                // never stopping once one basket exists, and keeping unrelated trades in separate groups).
                 if (cfg.isEnabled &&
                     !closeController.closeState.isClosingOrVerifying &&
                     cfg.autoDetectManualOrder &&
-                    cfg.manualOrderFilter != ManualOrderFilter.MANUAL_SELECT &&
-                    cur.status == HedgeBotStatus.WAITING &&
-                    cur.activeBasket == null
+                    cfg.manualOrderFilter != ManualOrderFilter.MANUAL_SELECT
                 ) {
-                    val candidate = openPositions.firstOrNull { pos ->
-                        pos.basketId.isNullOrBlank() &&
-                            pos.magicNumber == 0 &&
+                    val candidates = unattached.filter { pos ->
+                        pos.magicNumber == 0 &&
                             pos.origin.equals("MANUAL", ignoreCase = true) &&
                             InstrumentSymbolResolver.isSameInstrument(pos.symbol, cfg.symbol) &&
                             (cfg.manualOrderFilter != ManualOrderFilter.APP_ONLY ||
                                 pos.strategyName.contains("Manual", ignoreCase = true) ||
                                 pos.strategyName.contains("Hedge", ignoreCase = true))
                     }
-                    if (candidate != null) {
-                        attachExistingPosition(candidate, isAutoDetected = true)
+                    for (candidate in candidates) {
+                        attachExistingPosition(candidate, isAutoDetected = true, targetBasketId = null)
                     }
                 }
             }
@@ -377,7 +403,9 @@ class HedgeBotCoordinator(
                 delay(2_000L)
                 if (closeController.closeState.isClosingOrVerifying && !isClosingTaskRunning.get()) {
                     val closingId = closeController.activeClosingBasketId ?: continue
-                    val pnl = _state.value.activeBasket?.netBasketPnlUsd ?: 0.0
+                    val pnl = _state.value.activeBaskets.firstOrNull { it.basketId == closingId }?.netBasketPnlUsd
+                        ?: _state.value.activeBasket?.netBasketPnlUsd
+                        ?: 0.0
                     scheduleCloseBasket(
                         basketId = closingId,
                         closeReason = closeController.activeClosingReason ?: "TP",
@@ -421,6 +449,14 @@ class HedgeBotCoordinator(
 
     private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
+    private fun liveQuoteTripleForSymbol(symbol: String): Triple<Double, Double, Double>? {
+        val q = orchestrator.brokerEngine.getLiveQuote(symbol) ?: return null
+        if (!q.bid.isFinite() || !q.ask.isFinite() || q.bid <= 0.0 || q.ask <= 0.0) return null
+        val point = MarginCalculator.pointSize(symbol).coerceAtLeast(1e-6)
+        val spreadPts = q.spreadPoints.takeIf { it > 0.0 } ?: ((q.ask - q.bid).coerceAtLeast(0.0) / point)
+        return Triple(q.bid, q.ask, spreadPts)
+    }
+
     private fun scheduleCloseBasket(basketId: String, closeReason: String, netPnlUsd: Double) {
         if (!isClosingTaskRunning.compareAndSet(false, true)) return
         scope.launch {
@@ -439,86 +475,122 @@ class HedgeBotCoordinator(
 
     fun onLivePriceTick(symbol: String, tick: LiveQuoteTick) {
         val cfg = _state.value.config
-        if (!InstrumentSymbolResolver.isSameInstrument(symbol, cfg.symbol)) return
+        val tracksSymbol = InstrumentSymbolResolver.isSameInstrument(symbol, cfg.symbol) ||
+            _state.value.activeBaskets.any { InstrumentSymbolResolver.isSameInstrument(symbol, it.symbol) }
+        if (!tracksSymbol) return
         if (!tick.bid.isFinite() || !tick.ask.isFinite() || tick.bid <= 0.0 || tick.ask <= 0.0) return
         tickFlow.tryEmit(symbol to tick)
     }
 
     private suspend fun processLivePriceTick(symbol: String, tick: LiveQuoteTick) {
         val cfg = _state.value.config
-        if (!InstrumentSymbolResolver.isSameInstrument(symbol, cfg.symbol)) return
-        val openPositions = orchestrator.liveOpenPositions.value.ifEmpty { cachedOpenPositions }
+        val openPositions = if (hasLiveOpenPositionsEmission) {
+            orchestrator.liveOpenPositions.value
+        } else {
+            cachedOpenPositions
+        }
         val closedPositions = cachedClosedPositions
-        val brokerQuote = orchestrator.brokerEngine.getLiveQuote(cfg.symbol)
-        val bid = brokerQuote?.bid?.takeIf { it.isFinite() && it > 0.0 } ?: tick.bid
-        val ask = brokerQuote?.ask?.takeIf { it.isFinite() && it > 0.0 } ?: tick.ask
-        val point = MarginCalculator.pointSize(cfg.symbol).coerceAtLeast(1e-6)
-        val spreadPts = ((ask - bid).coerceAtLeast(0.0)) / point
-        val lastPrice = brokerQuote?.lastPrice?.takeIf { it.isFinite() && it > 0.0 }
-            ?: tick.lastPrice.takeIf { it.isFinite() && it > 0.0 }
-            ?: ((bid + ask) / 2.0)
-        val volSpec = resolveVolumeSpec(cfg.symbol)
+        val point = MarginCalculator.pointSize(symbol).coerceAtLeast(1e-6)
+        val tickSpreadPts = ((tick.ask - tick.bid).coerceAtLeast(0.0)) / point
         val currencyInfo = resolveAccountCurrencyAndRate()
-        val basket = HedgeBotEngine.buildActiveBasket(
+        val allBaskets = HedgeBotEngine.buildAllActiveBaskets(
             config = cfg,
             openPositions = openPositions,
-            currentSpreadPoints = spreadPts,
-            referencePrice = lastPrice,
-            bid = bid,
-            ask = ask,
-            volumeSpec = volSpec,
+            currentSpreadPoints = tickSpreadPts,
+            referencePrice = tick.lastPrice.takeIf { it.isFinite() && it > 0.0 } ?: ((tick.bid + tick.ask) / 2.0),
+            bid = tick.bid,
+            ask = tick.ask,
+            volumeSpec = resolveVolumeSpec(cfg.symbol),
             closedPositions = closedPositions,
-            preferredBasketId = closeController.activeClosingBasketId,
             accountCurrency = currencyInfo.first,
-            currencyToUsdRate = currencyInfo.second
+            currencyToUsdRate = currencyInfo.second,
+            includeAllSymbols = true,
+            quoteLookup = { sym ->
+                liveQuoteTripleForSymbol(sym) ?: if (InstrumentSymbolResolver.isSameInstrument(sym, symbol)) {
+                    Triple(tick.bid, tick.ask, tickSpreadPts)
+                } else null
+            }
         )
-        val status = HedgeBotEngine.resolveStatus(cfg, basket)
-        val profitLog = basket?.let {
+        val preferredId = closeController.activeClosingBasketId
+        val primaryBasket = preferredId?.let { pref -> allBaskets.firstOrNull { it.basketId == pref } }
+            ?: allBaskets.firstOrNull { InstrumentSymbolResolver.isSameInstrument(it.symbol, cfg.symbol) }
+            ?: allBaskets.firstOrNull()
+        val allTrackedLegs = allBaskets
+            .flatMap { it.trackedLegs }
+            .sortedWith(compareBy({ it.openedAtEpochMs }, { it.ticketId }))
+        val unattached = openPositions
+            .filter {
+                !it.executionStatus.equals("CLOSED", ignoreCase = true) &&
+                    !it.executionStatus.equals("REJECTED", ignoreCase = true) &&
+                    it.basketId.isNullOrBlank() &&
+                    (it.origin.equals("MANUAL", ignoreCase = true) || it.magicNumber == 0)
+            }
+            .sortedWith(compareBy({ it.openedAtEpochMs }, { it.brokerOrderId }, { it.id }))
+        val status = HedgeBotEngine.resolveStatus(cfg, primaryBasket)
+        val profitLog = primaryBasket?.let {
             HedgeBotEngine.formatProfitLogSummary(it, cfg, closeController.closeState)
         }
         _state.update {
             it.copy(
                 status = status,
-                activeBasket = basket,
-                chartOverlay = HedgeBotEngine.buildChartOverlay(cfg, basket),
+                activeBasket = primaryBasket,
+                activeBaskets = allBaskets,
+                allTrackedLegs = allTrackedLegs,
+                unattachedOpenPositions = unattached,
+                activeClosingBasketId = closeController.activeClosingBasketId,
+                chartOverlay = HedgeBotEngine.buildChartOverlay(cfg, primaryBasket),
                 lastProfitLogSummary = profitLog
             )
         }
 
-        if (basket == null) return
-        maybeLogProfitSnapshot(basket, cfg, closeController.closeState)
-
+        if (allBaskets.isEmpty()) return
         val now = System.currentTimeMillis()
-        val decision = HedgeBotEngine.evaluateBasketAction(
-            config = cfg,
-            basket = basket,
-            bid = bid,
-            ask = ask,
-            nowEpochMs = now,
-            minLot = volSpec.minLot,
-            closeState = closeController.closeState
-        )
-        when (decision) {
-            is HedgeBasketDecision.CloseBasket -> {
-                scheduleCloseBasket(
-                    basketId = decision.basketId,
-                    closeReason = decision.closeReason,
-                    netPnlUsd = decision.netPnlUsd
-                )
+        for (grp in allBaskets) {
+            val grpCloseState = if (closeController.activeClosingBasketId == grp.basketId) {
+                closeController.closeState
+            } else {
+                HedgeCloseState.NORMAL
             }
-            is HedgeBasketDecision.OpenHedgeLeg -> {
-                if (closeController.shouldIgnoreHedgeSignal(decision.basketId)) return
-                if (!cfg.isEnabled || status == HedgeBotStatus.PAUSED) return
-                if (now - lastAutoHedgeAttemptMs < 2_500L) return
-                lastAutoHedgeAttemptMs = now
-                executeOpenHedgeLeg(decision)
-            }
-            is HedgeBasketDecision.Skip -> {
-                if (_state.value.lastEventMessage != decision.reason && !closeController.closeState.isClosingOrVerifying) {
-                    _state.update { it.copy(lastEventMessage = decision.reason) }
+            maybeLogProfitSnapshot(grp, cfg, grpCloseState)
+            val grpQuote = liveQuoteTripleForSymbol(grp.symbol)
+                ?: if (InstrumentSymbolResolver.isSameInstrument(grp.symbol, symbol)) {
+                    Triple(tick.bid, tick.ask, tickSpreadPts)
+                } else null
+            val bid = grpQuote?.first ?: 0.0
+            val ask = grpQuote?.second ?: 0.0
+            val grpVolSpec = resolveVolumeSpec(grp.symbol)
+            val decision = HedgeBotEngine.evaluateBasketAction(
+                config = cfg,
+                basket = grp,
+                bid = bid,
+                ask = ask,
+                nowEpochMs = now,
+                minLot = grpVolSpec.minLot,
+                closeState = grpCloseState
+            )
+            when (decision) {
+                is HedgeBasketDecision.CloseBasket -> {
+                    scheduleCloseBasket(
+                        basketId = decision.basketId,
+                        closeReason = decision.closeReason,
+                        netPnlUsd = decision.netPnlUsd
+                    )
                 }
+                is HedgeBasketDecision.OpenHedgeLeg -> {
+                    if (closeController.shouldIgnoreHedgeSignal(decision.basketId)) continue
+                    if (!cfg.isEnabled || status == HedgeBotStatus.PAUSED) continue
+                    val lastAttempt = lastAutoHedgeAttemptMsByBasket[decision.basketId] ?: 0L
+                    if (now - lastAttempt < 2_500L) continue
+                    lastAutoHedgeAttemptMsByBasket[decision.basketId] = now
+                    executeOpenHedgeLeg(decision)
+                }
+                is HedgeBasketDecision.Skip -> {
+                    if (_state.value.lastEventMessage != decision.reason && !closeController.closeState.isClosingOrVerifying) {
+                        _state.update { it.copy(lastEventMessage = decision.reason) }
+                    }
+                }
+                HedgeBasketDecision.None -> Unit
             }
-            HedgeBasketDecision.None -> Unit
         }
     }
 
@@ -663,7 +735,7 @@ class HedgeBotCoordinator(
         store.saveConfig(restored)
         logAuditEvent(
             title = "HedgeBot Setting Reverted",
-            detail = "Undid previous change back to ${restored.formatTriggerLabel()}, Max ${restored.effectiveMaxLegs} legs, TP $${String.format(Locale.US, "%.2f", restored.basketTpUsd)}.",
+            detail = "Undid previous change back to ${restored.formatTriggerLabel()}, Max ${restored.formatMaxLegsLabel()} legs, TP $${String.format(Locale.US, "%.2f", restored.basketTpUsd)}.",
             alertType = "INFORMATION"
         )
         _state.update {
@@ -734,14 +806,12 @@ class HedgeBotCoordinator(
             minLot = volSpec.minLot,
             maxLot = volSpec.maxLot
         )
-        val existingBasketId = _state.value.activeBasket?.takeIf {
-            InstrumentSymbolResolver.isSameInstrument(it.symbol, normSymbol)
-        }?.basketId
-        val basketId = existingBasketId ?: generateBasketId()
+        // Always assign a fresh unique group ID for a new manual Leg 1 so unrelated hedging groups never mix.
+        val basketId = generateBasketId()
 
         val response = orchestrator.brokerEngine.placeOrder(
             BrokerOrderRequest(
-                idempotencyKey = "HB-MAN-${System.currentTimeMillis()}-${direction}",
+                idempotencyKey = "HB-LEG-$basketId-L1",
                 symbol = normSymbol,
                 direction = direction.uppercase(Locale.US),
                 lotSize = safeLot,
@@ -751,7 +821,7 @@ class HedgeBotCoordinator(
                 strategyName = "HedgeBot Manual Entry",
                 reason = "Manual Leg 1 placed from HedgeBot",
                 accountMode = if (isLiveModeProvider()) AccountMode.REAL else AccountMode.DEMO,
-                comment = "HedgeBot Manual",
+                comment = "HB $basketId-L1".take(31),
                 orderType = OrderExecutionType.MARKET,
                 origin = TradeOrigin.MANUAL,
                 basketId = basketId,
@@ -771,7 +841,11 @@ class HedgeBotCoordinator(
         return response
     }
 
-    suspend fun attachExistingPosition(position: BrokerPositionEntity, isAutoDetected: Boolean = false) {
+    suspend fun attachExistingPosition(
+        position: BrokerPositionEntity,
+        isAutoDetected: Boolean = false,
+        targetBasketId: String? = null
+    ) {
         actionMutex.withLock {
             if (closeController.closeState.isClosingOrVerifying) {
                 logAuditEvent(
@@ -786,26 +860,31 @@ class HedgeBotCoordinator(
             val currentPos = latest.firstOrNull { it.id == position.id } ?: return@withLock
             if (!currentPos.basketId.isNullOrBlank()) return@withLock
 
-            val existingBasketId = _state.value.activeBasket?.takeIf {
-                InstrumentSymbolResolver.isSameInstrument(it.symbol, currentPos.symbol)
-            }?.basketId ?: latest.firstOrNull {
-                !it.basketId.isNullOrBlank() && InstrumentSymbolResolver.isSameInstrument(it.symbol, currentPos.symbol)
-            }?.basketId ?: generateBasketId()
+            // Prefer explicit group, then parsed comment group tag, else a dedicated unique group ID
+            // derived from the trade's ticket so separate original trades NEVER mix together.
+            val parsedFromMeta = HedgeBotEngine.parseHedgeGroupComment(currentPos.strategyName)
+                ?: HedgeBotEngine.parseHedgeGroupComment(currentPos.brokerResponse)
+            val resolvedBasketId = targetBasketId?.trim()?.takeIf(String::isNotEmpty)
+                ?: parsedFromMeta?.groupId
+                ?: groupIdForStandaloneTrade(currentPos)
+            val parsedIsBot = parsedFromMeta?.legNumber != null && parsedFromMeta.legNumber >= 2
+            val resolvedOrigin = if (parsedIsBot) "BOT" else "MANUAL"
+            val resolvedMagic = if (parsedIsBot) _state.value.config.magicNumber else 0
 
             orchestrator.brokerEngine.attachExistingPositionToBasket(
                 positionId = currentPos.id,
-                basketId = existingBasketId,
-                origin = "MANUAL",
-                magicNumber = 0
+                basketId = resolvedBasketId,
+                origin = resolvedOrigin,
+                magicNumber = resolvedMagic
             )
-            closeController.resetForNewCycleIfCompleted(existingBasketId, ::applyCloseStateToUi)
+            closeController.resetForNewCycleIfCompleted(resolvedBasketId, ::applyCloseStateToUi)
             val tag = if (isAutoDetected) "Auto-Detected" else "Manually Attached"
             logAuditEvent(
-                title = "Manual Entry Linked ($tag)",
-                detail = "Ticket #${currentPos.brokerOrderId} (${currentPos.direction} ${String.format(Locale.US, "%.2f", currentPos.lotSize)} lot ${currentPos.symbol}) attached as Leg 1 · MANUAL to $existingBasketId.",
+                title = "Trade Linked ($tag)",
+                detail = "Ticket #${currentPos.brokerOrderId} (${currentPos.direction} ${String.format(Locale.US, "%.2f", currentPos.lotSize)} lot ${currentPos.symbol}) linked to group $resolvedBasketId ($resolvedOrigin · Magic #$resolvedMagic).",
                 alertType = "INFORMATION"
             )
-            _state.update { it.copy(lastEventMessage = "Linked #${currentPos.brokerOrderId} as Leg 1 · MANUAL") }
+            _state.update { it.copy(lastEventMessage = "Linked #${currentPos.brokerOrderId} → Group $resolvedBasketId") }
             recomputeRuntimeSnapshot()
         }
     }
@@ -844,26 +923,27 @@ class HedgeBotCoordinator(
             cachedOpenPositions = freshOpenPositions
             cachedClosedPositions = freshClosedPositions
             val basketLegs = freshOpenPositions.filter {
-                it.basketId == decision.basketId && HedgeBotEngine.isCycleLegForBot(it, cfg)
+                it.basketId == decision.basketId && HedgeBotEngine.isCycleLegForBot(it, cfg.magicNumber, symbolFilter = null)
             }
             if (basketLegs.isEmpty()) return@withLock
 
-            val liveQuote = orchestrator.brokerEngine.getLiveQuote(cfg.symbol)
+            val liveQuote = liveQuoteTripleForSymbol(decision.symbol)
             val currencyInfo = resolveAccountCurrencyAndRate()
-            val freshBasket = HedgeBotEngine.buildActiveBasket(
+            val freshBasket = HedgeBotEngine.buildAllActiveBaskets(
                 config = cfg,
                 openPositions = freshOpenPositions,
-                currentSpreadPoints = liveQuote?.spreadPoints ?: 0.0,
-                referencePrice = liveQuote?.lastPrice,
-                bid = liveQuote?.bid,
-                ask = liveQuote?.ask,
-                volumeSpec = resolveVolumeSpec(cfg.symbol),
+                currentSpreadPoints = liveQuote?.third ?: 0.0,
+                bid = liveQuote?.first,
+                ask = liveQuote?.second,
+                volumeSpec = resolveVolumeSpec(decision.symbol),
                 closedPositions = freshClosedPositions,
-                preferredBasketId = decision.basketId,
                 accountCurrency = currencyInfo.first,
-                currencyToUsdRate = currencyInfo.second
-            )
-            if (freshBasket != null && cfg.basketTpUsd > 0.0 && freshBasket.netBasketPnlUsd + 1e-9 >= cfg.basketTpUsd) {
+                currencyToUsdRate = currencyInfo.second,
+                includeAllSymbols = true,
+                quoteLookup = ::liveQuoteTripleForSymbol
+            ).firstOrNull { it.basketId == decision.basketId } ?: return@withLock
+
+            if (cfg.basketTpUsd > 0.0 && freshBasket.netBasketPnlUsd + 1e-9 >= cfg.basketTpUsd) {
                 logAuditEvent(
                     title = "Hedge Leg Cancelled — Target Profit Hit",
                     detail = "Blocked Leg ${decision.legNumber} because combined net profit (${HedgeBotEngine.formatSignedUsd(freshBasket.netBasketPnlUsd)}) >= target ($${String.format(Locale.US, "%.2f", cfg.basketTpUsd)}).",
@@ -880,10 +960,12 @@ class HedgeBotCoordinator(
                 logAuditEvent("Hedge Leg Blocked", msg, "WARNING")
                 return@withLock
             }
+            val expectedNextLeg = maxOf(freshBasket.currentMaxLegNumber, freshBasket.currentLegNumber, freshBasket.totalLegs) + 1
             val alreadyExists = basketLegs.any {
                 it.idempotencyKey == deterministicIdemKey ||
-                    it.brokerResponse.contains(uniqueLegId, ignoreCase = true)
-            } || basketLegs.size + 1 != decision.legNumber
+                    it.brokerResponse.contains(uniqueLegId, ignoreCase = true) ||
+                    it.strategyName.contains(uniqueLegId, ignoreCase = true)
+            } || expectedNextLeg != decision.legNumber
             if (alreadyExists) return@withLock
 
             // Verify broker account hedging rules & free margin before opening the leg
@@ -965,7 +1047,9 @@ class HedgeBotCoordinator(
         basketId: String,
         @Suppress("UNUSED_PARAMETER") useCloseBy: Boolean = _state.value.config.closeByOffsetting,
         closeReason: String = "EMERGENCY",
-        netPnlAtTriggerUsd: Double = _state.value.activeBasket?.netBasketPnlUsd ?: 0.0
+        netPnlAtTriggerUsd: Double = _state.value.activeBaskets.firstOrNull { it.basketId == basketId }?.netBasketPnlUsd
+            ?: _state.value.activeBasket?.netBasketPnlUsd
+            ?: 0.0
     ): Pair<Int, Double> = actionMutex.withLock {
         val cfg = _state.value.config
         val result = closeController.executeCloseCycle(
@@ -1001,7 +1085,7 @@ class HedgeBotCoordinator(
         val spreadPts = quote?.spreadPoints ?: 0.0
         val volSpec = resolveVolumeSpec(cfg.symbol)
         val currencyInfo = resolveAccountCurrencyAndRate()
-        val basket = HedgeBotEngine.buildActiveBasket(
+        val allBaskets = HedgeBotEngine.buildAllActiveBaskets(
             config = cfg,
             openPositions = openPositions,
             currentSpreadPoints = spreadPts,
@@ -1010,19 +1094,39 @@ class HedgeBotCoordinator(
             ask = quote?.ask,
             volumeSpec = volSpec,
             closedPositions = closedPositions,
-            preferredBasketId = closeController.activeClosingBasketId,
             accountCurrency = currencyInfo.first,
-            currencyToUsdRate = currencyInfo.second
+            currencyToUsdRate = currencyInfo.second,
+            includeAllSymbols = true,
+            quoteLookup = ::liveQuoteTripleForSymbol
         )
-        val profitLog = basket?.let {
+        val preferredId = closeController.activeClosingBasketId
+        val primaryBasket = preferredId?.let { pref -> allBaskets.firstOrNull { it.basketId == pref } }
+            ?: allBaskets.firstOrNull { InstrumentSymbolResolver.isSameInstrument(it.symbol, cfg.symbol) }
+            ?: allBaskets.firstOrNull()
+        val allTrackedLegs = allBaskets
+            .flatMap { it.trackedLegs }
+            .sortedWith(compareBy({ it.openedAtEpochMs }, { it.ticketId }))
+        val unattached = openPositions
+            .filter {
+                !it.executionStatus.equals("CLOSED", ignoreCase = true) &&
+                    !it.executionStatus.equals("REJECTED", ignoreCase = true) &&
+                    it.basketId.isNullOrBlank() &&
+                    (it.origin.equals("MANUAL", ignoreCase = true) || it.magicNumber == 0)
+            }
+            .sortedWith(compareBy({ it.openedAtEpochMs }, { it.brokerOrderId }, { it.id }))
+        val profitLog = primaryBasket?.let {
             HedgeBotEngine.formatProfitLogSummary(it, cfg, closeController.closeState)
         }
         _state.update {
             it.copy(
-                activeBasket = basket,
-                status = HedgeBotEngine.resolveStatus(cfg, basket),
-                chartOverlay = HedgeBotEngine.buildChartOverlay(cfg, basket),
+                activeBasket = primaryBasket,
+                activeBaskets = allBaskets,
+                allTrackedLegs = allTrackedLegs,
+                unattachedOpenPositions = unattached,
+                status = HedgeBotEngine.resolveStatus(cfg, primaryBasket),
+                chartOverlay = HedgeBotEngine.buildChartOverlay(cfg, primaryBasket),
                 closeState = closeController.closeState,
+                activeClosingBasketId = closeController.activeClosingBasketId,
                 closeReason = closeController.activeClosingReason,
                 closeStatusMessage = closeController.lastStatusMessage ?: it.closeStatusMessage,
                 closeAttempts = closeController.closeAttempts,
@@ -1053,12 +1157,14 @@ class HedgeBotCoordinator(
     ) {
         val now = System.currentTimeMillis()
         val sig = "${basket.basketId}|${basket.totalLegs}|${closeState.name}|${String.format(Locale.US, "%.2f", basket.netBasketPnlUsd)}|${String.format(Locale.US, "%.2f", cfg.basketTpUsd)}"
-        if (sig == lastLoggedProfitSignature && now - lastProfitLogMs < 10_000L) return
-        if (now - lastProfitLogMs < 2_000L && closeState == HedgeCloseState.NORMAL && basket.netBasketPnlUsd < cfg.basketTpUsd) {
+        val lastSig = lastLoggedProfitSignatureByBasket[basket.basketId]
+        val lastLogMs = lastProfitLogMsByBasket[basket.basketId] ?: 0L
+        if (sig == lastSig && now - lastLogMs < 10_000L) return
+        if (now - lastLogMs < 2_000L && closeState == HedgeCloseState.NORMAL && basket.netBasketPnlUsd < cfg.basketTpUsd) {
             return
         }
-        lastProfitLogMs = now
-        lastLoggedProfitSignature = sig
+        lastProfitLogMsByBasket[basket.basketId] = now
+        lastLoggedProfitSignatureByBasket[basket.basketId] = sig
         val line = HedgeBotEngine.formatProfitLogSummary(basket, cfg, closeState)
         runCatching { android.util.Log.i("HedgeBotProfit", line) }
         if (basket.netBasketPnlUsd >= cfg.basketTpUsd && closeState == HedgeCloseState.NORMAL) {
@@ -1084,9 +1190,15 @@ class HedgeBotCoordinator(
         return quote.spreadPoints
     }
 
+    private fun groupIdForStandaloneTrade(pos: BrokerPositionEntity): String {
+        val digits = pos.brokerOrderId.filter { it.isLetterOrDigit() }.takeLast(10)
+        return if (digits.isNotBlank()) "HB-$digits" else generateBasketId()
+    }
+
     private fun generateBasketId(): String {
         val suffix = (System.currentTimeMillis() % 1_000_000L).toString().padStart(6, '0')
-        return "HB-$suffix"
+        val seq = basketSeqCounter.getAndIncrement()
+        return "HB-$suffix$seq"
     }
 
     private fun logAuditEvent(title: String, detail: String, alertType: String) {

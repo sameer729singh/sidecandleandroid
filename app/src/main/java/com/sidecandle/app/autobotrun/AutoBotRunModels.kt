@@ -188,12 +188,16 @@ object AutoBotRunMapper {
             val hbLabel = when (hedgeBotState.status) {
                 com.sidecandle.app.hedgebot.HedgeBotStatus.ACTIVE_MANAGING -> {
                     val basket = hedgeBotState.activeBasket
-                    if (basket?.isHedged == true) "HEDGED · ${basket.totalLegs}/${hbCfg.effectiveMaxLegs} legs"
-                    else "ACTIVE & MANAGING"
+                    when {
+                        hedgeBotState.activeBaskets.size > 1 ->
+                            "${hedgeBotState.activeBaskets.size} GROUPS · ${hedgeBotState.allTrackedLegs.size} legs"
+                        basket?.isHedged == true -> "HEDGED · ${basket.totalLegs}/${hbCfg.formatMaxLegsLabel()} legs"
+                        else -> "ACTIVE & MANAGING"
+                    }
                 }
                 com.sidecandle.app.hedgebot.HedgeBotStatus.WAITING -> "WAITING (Manual Leg 1)"
                 com.sidecandle.app.hedgebot.HedgeBotStatus.PAUSED -> "PAUSED"
-                com.sidecandle.app.hedgebot.HedgeBotStatus.OFF -> "Max ${hbCfg.effectiveMaxLegs} legs · ${hbCfg.formatTriggerLabel()}"
+                com.sidecandle.app.hedgebot.HedgeBotStatus.OFF -> "Max ${hbCfg.formatMaxLegsLabel()} legs · ${hbCfg.formatTriggerLabel()}"
             }
             items.add(
                 AutoBotRunItem(

@@ -58,7 +58,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.sidecandle.app.broker.InstrumentSymbolResolver
 import com.sidecandle.app.db.BrokerPositionEntity
 import com.sidecandle.app.hedgebot.HedgeActiveBasket
 import com.sidecandle.app.hedgebot.HedgeBotConfig
@@ -68,10 +67,14 @@ import com.sidecandle.app.hedgebot.HedgeBotStatus
 import com.sidecandle.app.hedgebot.HedgeCloseState
 import com.sidecandle.app.hedgebot.HedgeCycleCompletionSummary
 import com.sidecandle.app.hedgebot.HedgeEditValidation
+import com.sidecandle.app.hedgebot.HedgeTrackedLeg
 import com.sidecandle.app.ui.SideCandleUiState
 import com.sidecandle.app.ui.components.tabular
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private data class NumericDialogRequest(
@@ -160,9 +163,13 @@ fun HedgeBotScreen(
 
     var showPausePicker by remember { mutableStateOf(false) }
     var showManualSheet by remember { mutableStateOf(false) }
-    var showEmergencyCloseDialog by remember { mutableStateOf(false) }
+    var closeTargetBasket by remember { mutableStateOf<HedgeActiveBasket?>(null) }
     var numericDialog by remember { mutableStateOf<NumericDialogRequest?>(null) }
     var pendingConfirm by remember { mutableStateOf<PendingConfigConfirmation?>(null) }
+
+    val allBaskets = remember(hbState.activeBaskets, basket) {
+        if (hbState.activeBaskets.isNotEmpty()) hbState.activeBaskets else listOfNotNull(basket)
+    }
 
     fun proposeConfigChange(proposed: HedgeBotConfig, summary: String) {
         val old = hbState.config
@@ -200,12 +207,29 @@ fun HedgeBotScreen(
         }
     }
 
-    val unattachedManualPositions = remember(state.openBrokerPositions, cfg.symbol) {
-        state.openBrokerPositions.filter { pos ->
-            pos.basketId.isNullOrBlank() &&
-                (pos.origin.equals("MANUAL", ignoreCase = true) || pos.magicNumber == 0) &&
-                InstrumentSymbolResolver.isSameInstrument(pos.symbol, cfg.symbol)
+    val unattachedManualPositions = remember(hbState.unattachedOpenPositions, state.openBrokerPositions) {
+        if (hbState.unattachedOpenPositions.isNotEmpty()) {
+            hbState.unattachedOpenPositions
+        } else {
+            state.openBrokerPositions
+                .filter { pos ->
+                    !pos.executionStatus.equals("CLOSED", ignoreCase = true) &&
+                        !pos.executionStatus.equals("REJECTED", ignoreCase = true) &&
+                        pos.basketId.isNullOrBlank() &&
+                        (pos.origin.equals("MANUAL", ignoreCase = true) || pos.magicNumber == 0)
+                }
+                .sortedWith(compareBy({ it.openedAtEpochMs }, { it.brokerOrderId }, { it.id }))
         }
+    }
+
+    val totalTrackedLegCount = remember(allBaskets, hbState.allTrackedLegs) {
+        if (hbState.allTrackedLegs.isNotEmpty()) hbState.allTrackedLegs.size else allBaskets.sumOf { it.totalLegs }
+    }
+    val combinedFloatingPnlUsd = remember(allBaskets) {
+        allBaskets.sumOf { it.floatingPnlUsd }
+    }
+    val combinedNetPnlUsd = remember(allBaskets) {
+        allBaskets.sumOf { it.netBasketPnlUsd }
     }
 
     Box(
@@ -285,22 +309,81 @@ fun HedgeBotScreen(
                     )
                 }
 
-                item(key = "hb_basket") {
-                    ActiveBasketSummaryCard(
-                        basket = basket,
-                        maxLegsLabel = cfg.formatMaxLegsLabel(),
-                        lotMultiplier = cfg.effectiveLotRatio,
-                        tpTargetUsd = cfg.basketTpUsd,
-                        maxLossUsd = cfg.basketMaxLossUsd,
-                        closeState = hbState.closeState,
-                        closeStatusMessage = hbState.closeStatusMessage,
-                        closeAttempts = hbState.closeAttempts,
-                        remainingOpenLegsToClose = hbState.remainingOpenLegsToClose,
-                        lastCompletedCycle = hbState.lastCompletedCycle,
-                        unattachedManualPositions = unattachedManualPositions,
-                        onOpenManualSheet = { showManualSheet = true },
-                        onAttachPosition = onAttachPosition
-                    )
+                if (allBaskets.isEmpty()) {
+                    item(key = "hb_basket") {
+                        ActiveBasketSummaryCard(
+                            basket = null,
+                            maxLegsLabel = cfg.formatMaxLegsLabel(),
+                            lotMultiplier = cfg.effectiveLotRatio,
+                            tpTargetUsd = cfg.basketTpUsd,
+                            maxLossUsd = cfg.basketMaxLossUsd,
+                            closeState = hbState.closeState,
+                            closeStatusMessage = hbState.closeStatusMessage,
+                            closeAttempts = hbState.closeAttempts,
+                            remainingOpenLegsToClose = hbState.remainingOpenLegsToClose,
+                            lastCompletedCycle = hbState.lastCompletedCycle,
+                            unattachedManualPositions = unattachedManualPositions,
+                            onOpenManualSheet = { showManualSheet = true },
+                            onAttachPosition = onAttachPosition,
+                            onCloseGroup = {}
+                        )
+                    }
+                } else {
+                    if (allBaskets.size > 1) {
+                        item(key = "hb_all_groups_summary") {
+                            AllGroupsSummaryBanner(
+                                groupCount = allBaskets.size,
+                                totalLegs = totalTrackedLegCount,
+                                combinedFloatingPnlUsd = combinedFloatingPnlUsd,
+                                combinedNetPnlUsd = combinedNetPnlUsd,
+                                targetPerGroupUsd = cfg.basketTpUsd
+                            )
+                        }
+                    }
+
+                    if (hbState.closeState == HedgeCloseState.COMPLETED && hbState.lastCompletedCycle != null) {
+                        item(key = "hb_completed_banner") {
+                            CompletedCycleBanner(lastCompletedCycle = hbState.lastCompletedCycle)
+                        }
+                    }
+
+                    allBaskets.forEachIndexed { idx, grp ->
+                        val isClosingThisGroup = hbState.activeClosingBasketId == grp.basketId &&
+                            hbState.closeState.isClosingOrVerifying
+                        val grpCloseState = if (hbState.activeClosingBasketId == grp.basketId) {
+                            hbState.closeState
+                        } else {
+                            HedgeCloseState.NORMAL
+                        }
+                        item(key = "hb_group_${grp.basketId}_${grp.symbol}") {
+                            ActiveBasketSummaryCard(
+                                basket = grp,
+                                maxLegsLabel = cfg.formatMaxLegsLabel(),
+                                lotMultiplier = cfg.effectiveLotRatio,
+                                tpTargetUsd = cfg.basketTpUsd,
+                                maxLossUsd = cfg.basketMaxLossUsd,
+                                closeState = grpCloseState,
+                                closeStatusMessage = if (isClosingThisGroup) hbState.closeStatusMessage else null,
+                                closeAttempts = if (isClosingThisGroup) hbState.closeAttempts else 0,
+                                remainingOpenLegsToClose = if (isClosingThisGroup) hbState.remainingOpenLegsToClose else 0,
+                                lastCompletedCycle = null,
+                                unattachedManualPositions = emptyList(),
+                                onOpenManualSheet = { showManualSheet = true },
+                                onAttachPosition = onAttachPosition,
+                                onCloseGroup = { closeTargetBasket = grp },
+                                testTagName = if (idx == 0) "hedgebot_basket_card" else "hedgebot_basket_card_${grp.basketId}"
+                            )
+                        }
+                    }
+
+                    if (unattachedManualPositions.isNotEmpty()) {
+                        item(key = "hb_unattached_card") {
+                            UnattachedPositionsCard(
+                                positions = unattachedManualPositions,
+                                onAttachPosition = onAttachPosition
+                            )
+                        }
+                    }
                 }
 
                 item(key = "hb_spacer") {
@@ -336,8 +419,8 @@ fun HedgeBotScreen(
                     }
 
                     Button(
-                        onClick = { showEmergencyCloseDialog = true },
-                        enabled = basket != null,
+                        onClick = { closeTargetBasket = basket ?: allBaskets.firstOrNull() },
+                        enabled = allBaskets.isNotEmpty(),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = HbCoral,
                             contentColor = Color.White,
@@ -427,17 +510,17 @@ fun HedgeBotScreen(
         )
     }
 
-    if (showEmergencyCloseDialog && basket != null) {
+    closeTargetBasket?.let { targetBasket ->
         HedgeWarningConfirmDialog(
-            title = "Close Entire Basket?",
-            message = "This will immediately close all ${basket.totalLegs} leg(s) in ${basket.basketId} (${basket.symbol}) · Net ${HedgeBotEngine.formatSignedUsd(basket.netBasketPnlUsd)}. ${if (cfg.closeByOffsetting && basket.isHedged) "Opposing pairs will be settled with Close By first." else ""}",
+            title = "Close Group ${targetBasket.basketId}?",
+            message = "This will immediately close all ${targetBasket.totalLegs} leg(s) in ${targetBasket.basketId} (${targetBasket.symbol}, Origin #${targetBasket.originalTradeId}) · Net ${HedgeBotEngine.formatSignedUsd(targetBasket.netBasketPnlUsd)}. ${if (cfg.closeByOffsetting && targetBasket.isHedged) "Opposing pairs will be settled with Close By first." else ""}",
             confirmLabel = "Close All Legs",
             isDestructive = true,
             onConfirm = {
-                showEmergencyCloseDialog = false
-                onEmergencyCloseBasket(basket.basketId)
+                closeTargetBasket = null
+                onEmergencyCloseBasket(targetBasket.basketId)
             },
-            onDismiss = { showEmergencyCloseDialog = false }
+            onDismiss = { closeTargetBasket = null }
         )
     }
 
@@ -476,6 +559,166 @@ fun HedgeBotScreen(
     }
 }
 
+private val HedgeLegTimeFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MMM dd HH:mm:ss", Locale.US).withZone(ZoneId.systemDefault())
+
+private fun formatLegOpenTime(epochMs: Long): String {
+    if (epochMs <= 0L) return "Unknown"
+    return runCatching { HedgeLegTimeFormatter.format(Instant.ofEpochMilli(epochMs)) }.getOrDefault("Unknown")
+}
+
+@Composable
+private fun AllGroupsSummaryBanner(
+    groupCount: Int,
+    totalLegs: Int,
+    combinedFloatingPnlUsd: Double,
+    combinedNetPnlUsd: Double,
+    targetPerGroupUsd: Double
+) {
+    val netColor = if (combinedNetPnlUsd >= 0.0) HbEmerald else HbCoral
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("hb_all_groups_summary"),
+        shape = RoundedCornerShape(14.dp),
+        color = HbElevated,
+        border = BorderStroke(1.dp, HbEmerald.copy(alpha = 0.35f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "$groupCount Active Groups · $totalLegs Tracked Legs",
+                    style = MaterialTheme.typography.labelMedium.tabular(),
+                    fontWeight = FontWeight.Bold,
+                    color = HbInkPrimary
+                )
+                Text(
+                    text = "Float ${HedgeBotEngine.formatSignedUsd(combinedFloatingPnlUsd)} · Target $${String.format(Locale.US, "%.2f", targetPerGroupUsd)} / group",
+                    style = MaterialTheme.typography.labelSmall.tabular(),
+                    color = HbSlateMuted
+                )
+            }
+            Text(
+                text = HedgeBotEngine.formatSignedUsd(combinedNetPnlUsd),
+                style = MaterialTheme.typography.titleSmall.tabular(),
+                fontWeight = FontWeight.Bold,
+                color = netColor
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompletedCycleBanner(lastCompletedCycle: HedgeCycleCompletionSummary) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = HbEmerald.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, HbEmerald.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth().testTag("hb_completed_cycle_banner")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = "Status: COMPLETED · ${lastCompletedCycle.basketId}",
+                style = MaterialTheme.typography.labelMedium.tabular(),
+                fontWeight = FontWeight.Bold,
+                color = HbEmerald
+            )
+            Text(
+                text = "All Hedging Trades: CLOSED (${lastCompletedCycle.closedLegsCount} leg(s))",
+                style = MaterialTheme.typography.labelSmall.tabular(),
+                color = HbInkPrimary
+            )
+            Text(
+                text = "Final Realized Profit: ${HedgeBotEngine.formatSignedUsd(lastCompletedCycle.finalRealizedPnlUsd)} (Target $${String.format(Locale.US, "%.2f", lastCompletedCycle.targetProfitUsd)})",
+                style = MaterialTheme.typography.labelSmall.tabular(),
+                fontWeight = FontWeight.SemiBold,
+                color = if (lastCompletedCycle.finalRealizedPnlUsd >= 0.0) HbEmerald else HbCoral
+            )
+        }
+    }
+}
+
+@Composable
+private fun UnattachedPositionsCard(
+    positions: List<BrokerPositionEntity>,
+    onAttachPosition: (BrokerPositionEntity) -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("hb_unattached_card"),
+        shape = RoundedCornerShape(16.dp),
+        color = HbCardSurface,
+        border = BorderStroke(1.dp, HbAmber.copy(alpha = 0.4f))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Unattached Open Trades (${positions.size})",
+                style = MaterialTheme.typography.labelMedium.tabular(),
+                fontWeight = FontWeight.Bold,
+                color = HbAmber
+            )
+            Text(
+                text = "Tap a trade to start tracking it as its own dedicated hedging group.",
+                style = MaterialTheme.typography.labelSmall,
+                color = HbSlateMuted
+            )
+            UnattachedPositionsChipRow(positions = positions, onAttachPosition = onAttachPosition)
+        }
+    }
+}
+
+@Composable
+private fun UnattachedPositionsChipRow(
+    positions: List<BrokerPositionEntity>,
+    onAttachPosition: (BrokerPositionEntity) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        positions.forEach { pos ->
+            Surface(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clickable { onAttachPosition(pos) }
+                    .testTag("hb_attach_pos_${pos.id}"),
+                shape = RoundedCornerShape(12.dp),
+                color = HbElevated,
+                border = BorderStroke(1.dp, HbAmber.copy(alpha = 0.45f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Filled.Link, contentDescription = "Attach", tint = HbAmber, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = "${pos.direction} ${pos.symbol} ${String.format(Locale.US, "%.2f", pos.lotSize)} (#${pos.brokerOrderId.ifBlank { "id:${pos.id}" }})",
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ActiveBasketSummaryCard(
     basket: HedgeActiveBasket?,
@@ -490,12 +733,14 @@ private fun ActiveBasketSummaryCard(
     lastCompletedCycle: HedgeCycleCompletionSummary?,
     unattachedManualPositions: List<BrokerPositionEntity>,
     onOpenManualSheet: () -> Unit,
-    onAttachPosition: (BrokerPositionEntity) -> Unit
+    onAttachPosition: (BrokerPositionEntity) -> Unit,
+    onCloseGroup: () -> Unit,
+    testTagName: String = "hedgebot_basket_card"
 ) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("hedgebot_basket_card"),
+            .testTag(testTagName),
         shape = RoundedCornerShape(18.dp),
         color = HbCardSurface,
         border = BorderStroke(
@@ -513,35 +758,7 @@ private fun ActiveBasketSummaryCard(
         ) {
             if (basket == null) {
                 if (closeState == HedgeCloseState.COMPLETED && lastCompletedCycle != null) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = HbEmerald.copy(alpha = 0.12f),
-                        border = BorderStroke(1.dp, HbEmerald.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth().testTag("hb_completed_cycle_banner")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = "Status: COMPLETED · ${lastCompletedCycle.basketId}",
-                                style = MaterialTheme.typography.labelMedium.tabular(),
-                                fontWeight = FontWeight.Bold,
-                                color = HbEmerald
-                            )
-                            Text(
-                                text = "All Hedging Trades: CLOSED (${lastCompletedCycle.closedLegsCount} leg(s))",
-                                style = MaterialTheme.typography.labelSmall.tabular(),
-                                color = HbInkPrimary
-                            )
-                            Text(
-                                text = "Final Realized Profit: ${HedgeBotEngine.formatSignedUsd(lastCompletedCycle.finalRealizedPnlUsd)} (Target $${String.format(Locale.US, "%.2f", lastCompletedCycle.targetProfitUsd)})",
-                                style = MaterialTheme.typography.labelSmall.tabular(),
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (lastCompletedCycle.finalRealizedPnlUsd >= 0.0) HbEmerald else HbCoral
-                            )
-                        }
-                    }
+                    CompletedCycleBanner(lastCompletedCycle = lastCompletedCycle)
                 }
 
                 Text(
@@ -559,43 +776,15 @@ private fun ActiveBasketSummaryCard(
                 if (unattachedManualPositions.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Attach Open Trade",
+                            text = "Attach Open Trade (${unattachedManualPositions.size})",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = HbAmber
                         )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            unattachedManualPositions.forEach { pos ->
-                                Surface(
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .clickable { onAttachPosition(pos) }
-                                        .testTag("hb_attach_pos_${pos.id}"),
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = HbElevated,
-                                    border = BorderStroke(1.dp, HbAmber.copy(alpha = 0.45f))
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(Icons.Filled.Link, contentDescription = "Attach", tint = HbAmber, modifier = Modifier.size(16.dp))
-                                        Text(
-                                            text = "${pos.direction} ${pos.symbol} ${String.format(Locale.US, "%.2f", pos.lotSize)} (#${pos.brokerOrderId.takeLast(5)})",
-                                            style = MaterialTheme.typography.labelSmall.tabular(),
-                                            color = Color.White,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        UnattachedPositionsChipRow(
+                            positions = unattachedManualPositions,
+                            onAttachPosition = onAttachPosition
+                        )
                     }
                 }
 
@@ -615,6 +804,35 @@ private fun ActiveBasketSummaryCard(
                     HedgeCloseState.CLOSING_ALL,
                     HedgeCloseState.VERIFYING -> HbAmber
                     HedgeCloseState.COMPLETED -> HbEmerald
+                }
+                val trackedLegs: List<HedgeTrackedLeg> = remember(basket.trackedLegs, basket.legs, basket.originalTradeId, basket.basketId) {
+                    if (basket.trackedLegs.isNotEmpty()) {
+                        basket.trackedLegs
+                    } else {
+                        basket.legs.sortedWith(compareBy({ it.openedAtEpochMs }, { it.brokerOrderId }, { it.id })).mapIndexed { idx, leg ->
+                            val ticket = leg.brokerOrderId.ifBlank { "id:${leg.id}" }
+                            val isManual = leg.origin.equals("MANUAL", ignoreCase = true) || leg.magicNumber == 0
+                            HedgeTrackedLeg(
+                                positionId = leg.id,
+                                ticketId = ticket,
+                                symbol = leg.symbol,
+                                direction = leg.direction.uppercase(Locale.US),
+                                lotSize = leg.lotSize,
+                                entryPrice = leg.entryPrice,
+                                currentPrice = leg.currentPrice,
+                                floatingPnlUsd = leg.floatingPnlUsd,
+                                swapUsd = leg.swapUsd,
+                                commissionUsd = leg.commissionUsd,
+                                openedAtEpochMs = leg.openedAtEpochMs,
+                                parentTradeId = basket.originalTradeId,
+                                originalTradeId = basket.originalTradeId,
+                                groupId = basket.basketId,
+                                legNumber = HedgeBotEngine.extractLegNumber(leg) ?: (idx + 1),
+                                origin = if (isManual) "MANUAL" else "BOT",
+                                magicNumber = leg.magicNumber
+                            )
+                        }
+                    }
                 }
 
                 if (closeState.isClosingOrVerifying) {
@@ -650,15 +868,15 @@ private fun ActiveBasketSummaryCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                         Text(
-                            text = "Cycle ${basket.basketId} (Leg ${basket.currentLegNumber} / $maxLegsLabel · ${basket.manualCount}M + ${basket.botCount}B)",
+                            text = "Group ${basket.basketId} · ${basket.symbol} (${basket.totalLegs} / $maxLegsLabel · ${basket.manualCount}M + ${basket.botCount}B)",
                             style = MaterialTheme.typography.titleSmall.tabular(),
                             fontWeight = FontWeight.Bold,
                             color = HbInkPrimary
                         )
                         Text(
-                            text = "Status: ${closeState.badgeLabel} · Net Exp ${String.format(Locale.US, "%.2f", basket.netExposureLots)} lot · Spread ${basket.spreadPoints.toInt()} pts",
+                            text = "Origin #${basket.originalTradeId} · Status: ${closeState.badgeLabel} · Exp ${String.format(Locale.US, "%.2f", basket.netExposureLots)} lot · Spread ${basket.spreadPoints.toInt()} pts",
                             style = MaterialTheme.typography.labelSmall.tabular(),
                             color = if (closeState.isClosingOrVerifying) closeBadgeColor else if (basket.spreadSafe) HbSlateMuted else HbAmber
                         )
@@ -750,7 +968,7 @@ private fun ActiveBasketSummaryCard(
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(
-                                text = "Current Leg: #${basket.currentLegNumber} / $maxLegsLabel",
+                                text = "Current Leg: #${basket.currentMaxLegNumber} / $maxLegsLabel",
                                 style = MaterialTheme.typography.labelSmall.tabular(),
                                 color = HbInkSecondary
                             )
@@ -787,10 +1005,16 @@ private fun ActiveBasketSummaryCard(
                     )
                 }
 
-                // Individual Leg Rows
+                // Individual Tracked Leg Rows (full ticket, dir, lot, entry, current, P/L, open time, parent/origin, group)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    basket.legs.sortedBy { it.openedAtEpochMs }.forEachIndexed { idx, leg ->
+                    trackedLegs.forEach { leg ->
                         val isManual = leg.origin.equals("MANUAL", ignoreCase = true) || leg.magicNumber == 0
+                        val isOriginal = leg.ticketId == leg.originalTradeId
+                        val parentLine = if (leg.parentTradeId == leg.originalTradeId) {
+                            "Parent/Orig #${leg.originalTradeId} · Group ${leg.groupId}"
+                        } else {
+                            "Parent #${leg.parentTradeId} · Orig #${leg.originalTradeId} · Group ${leg.groupId}"
+                        }
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = HbElevated,
@@ -801,27 +1025,43 @@ private fun ActiveBasketSummaryCard(
                                     .fillMaxWidth()
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.Top
                             ) {
                                 Row(
-                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                    verticalAlignment = Alignment.Top,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Icon(
                                         imageVector = if (isManual) Icons.Filled.Person else Icons.Filled.AutoAwesome,
                                         contentDescription = if (isManual) "Manual leg" else "Bot leg",
                                         tint = if (isManual) HbAmber else HbEmerald,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.padding(top = 2.dp).size(16.dp)
                                     )
-                                    Column {
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(
-                                            text = "Leg ${idx + 1} · ${if (isManual) "MANUAL" else "BOT"} · ${leg.direction} ${String.format(Locale.US, "%.2f", leg.lotSize)}",
+                                            text = "Leg ${leg.legNumber}${if (isOriginal) " (Original)" else ""} · ${if (isManual) "MANUAL" else "BOT"} · ${leg.direction} ${String.format(Locale.US, "%.2f", leg.lotSize)}",
                                             style = MaterialTheme.typography.labelSmall.tabular(),
                                             fontWeight = FontWeight.Bold,
                                             color = HbInkPrimary
                                         )
                                         Text(
-                                            text = "@ ${formatPriceCompact(leg.symbol, leg.entryPrice)} · #${leg.brokerOrderId.takeLast(6)} · Magic #${leg.magicNumber}",
+                                            text = "Ticket #${leg.ticketId} · Magic #${leg.magicNumber}",
+                                            style = MaterialTheme.typography.labelSmall.tabular(),
+                                            color = HbInkSecondary
+                                        )
+                                        Text(
+                                            text = "Entry ${formatPriceCompact(leg.symbol, leg.entryPrice)} → Cur ${formatPriceCompact(leg.symbol, leg.currentPrice)}",
+                                            style = MaterialTheme.typography.labelSmall.tabular(),
+                                            color = HbSlateMuted
+                                        )
+                                        Text(
+                                            text = "Opened ${formatLegOpenTime(leg.openedAtEpochMs)}",
+                                            style = MaterialTheme.typography.labelSmall.tabular(),
+                                            color = HbSlateMuted
+                                        )
+                                        Text(
+                                            text = parentLine,
                                             style = MaterialTheme.typography.labelSmall.tabular(),
                                             color = HbSlateMuted
                                         )
@@ -836,6 +1076,25 @@ private fun ActiveBasketSummaryCard(
                             }
                         }
                     }
+                }
+
+                OutlinedButton(
+                    onClick = onCloseGroup,
+                    border = BorderStroke(1.dp, HbCoral.copy(alpha = 0.55f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .testTag("hb_close_group_${basket.basketId}")
+                ) {
+                    Icon(Icons.Filled.Close, contentDescription = null, tint = HbCoral, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Close Group ${basket.basketId} (${basket.totalLegs} legs)",
+                        color = HbCoral,
+                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.labelMedium.tabular()
+                    )
                 }
             }
         }

@@ -5,8 +5,8 @@ import com.sidecandle.app.marketdata.ChartTimeframe
 import java.util.Locale
 
 enum class HedgeBotMode(val label: String, val defaultMaxLegs: Int, val shortLabel: String) {
-    DEFENSIVE_LOCK("Defensive Lock (Max 2 Legs)", 2, "Defensive Lock"),
-    ZONE_RECOVERY("Zone Recovery (Capped)", 4, "Zone Recovery");
+    DEFENSIVE_LOCK("Defensive Lock", 0, "Defensive Lock"),
+    ZONE_RECOVERY("Zone Recovery", 0, "Zone Recovery");
 
     companion object {
         fun fromRaw(raw: String?): HedgeBotMode =
@@ -149,7 +149,7 @@ object HedgeBotDefaults {
     const val UNLIMITED_LEGS_VALUE = 0
     const val DEFAULT_MAX_TOTAL_LOTS = 2.00
     const val DEFAULT_MAX_TOTAL_LOTS_CEILING = 50.0
-    const val DEFAULT_MAX_OPEN_POSITIONS = 10
+    const val DEFAULT_MAX_OPEN_POSITIONS = 0 // 0 = unlimited, subject only to broker/platform limits
     const val LOT_STEP = 0.01
     const val MIN_LOT = 0.01
     val QUICK_PROFIT_TARGETS_USD = listOf(1.0, 2.0, 5.0, 10.0)
@@ -198,16 +198,13 @@ data class HedgeBotConfig(
         }
 
     val isUnlimitedLegs: Boolean
-        get() = hedgeMode == HedgeBotMode.ZONE_RECOVERY && maxHedgeLegs <= HedgeBotDefaults.UNLIMITED_LEGS_VALUE
+        get() = maxHedgeLegs <= HedgeBotDefaults.UNLIMITED_LEGS_VALUE
 
     val effectiveMaxLegs: Int
-        get() = when (hedgeMode) {
-            HedgeBotMode.DEFENSIVE_LOCK -> 2
-            HedgeBotMode.ZONE_RECOVERY -> if (maxHedgeLegs <= HedgeBotDefaults.UNLIMITED_LEGS_VALUE) {
-                Int.MAX_VALUE
-            } else {
-                maxHedgeLegs.coerceAtLeast(2)
-            }
+        get() = if (maxHedgeLegs <= HedgeBotDefaults.UNLIMITED_LEGS_VALUE) {
+            Int.MAX_VALUE
+        } else {
+            maxHedgeLegs.coerceAtLeast(2)
         }
 
     fun formatMaxLegsLabel(): String =
@@ -232,6 +229,26 @@ data class HedgeBotPreset(
     val name: String,
     val config: HedgeBotConfig,
     val savedAtEpochMs: Long = System.currentTimeMillis()
+)
+
+data class HedgeTrackedLeg(
+    val positionId: Long,
+    val ticketId: String,
+    val symbol: String,
+    val direction: String,
+    val lotSize: Double,
+    val entryPrice: Double,
+    val currentPrice: Double,
+    val floatingPnlUsd: Double,
+    val swapUsd: Double,
+    val commissionUsd: Double,
+    val openedAtEpochMs: Long,
+    val parentTradeId: String,
+    val originalTradeId: String,
+    val groupId: String,
+    val legNumber: Int,
+    val origin: String,
+    val magicNumber: Int
 )
 
 data class HedgeActiveBasket(
@@ -264,8 +281,12 @@ data class HedgeActiveBasket(
     val closedLegsCount: Int = 0,
     val accountCurrency: String = "USD",
     val currencyToUsdRate: Double = 1.0,
-    val remainingProfitToTargetUsd: Double = 0.0
+    val remainingProfitToTargetUsd: Double = 0.0,
+    val originalTradeId: String = manualLeg?.brokerOrderId ?: legs.firstOrNull()?.brokerOrderId.orEmpty(),
+    val trackedLegs: List<HedgeTrackedLeg> = emptyList(),
+    val currentMaxLegNumber: Int = legs.size
 ) {
+    val groupId: String get() = basketId
     val totalLegs: Int get() = legs.size
     val manualCount: Int get() = legs.count { it.origin.equals("MANUAL", ignoreCase = true) || it.magicNumber == 0 }
     val botCount: Int get() = totalLegs - manualCount
@@ -304,6 +325,9 @@ data class HedgeBotRuntimeState(
     val presets: List<HedgeBotPreset> = emptyList(),
     val status: HedgeBotStatus = HedgeBotStatus.OFF,
     val activeBasket: HedgeActiveBasket? = null,
+    val activeBaskets: List<HedgeActiveBasket> = emptyList(),
+    val allTrackedLegs: List<HedgeTrackedLeg> = emptyList(),
+    val unattachedOpenPositions: List<BrokerPositionEntity> = emptyList(),
     val marginMode: BrokerAccountMarginMode = BrokerAccountMarginMode.HEDGING,
     val liveModeBlockedReason: String? = null,
     val duplicateMagicWarning: String? = null,
@@ -313,6 +337,7 @@ data class HedgeBotRuntimeState(
     val isApplyingSetting: Boolean = false,
     val chartOverlay: HedgeBotChartOverlay? = null,
     val closeState: HedgeCloseState = HedgeCloseState.NORMAL,
+    val activeClosingBasketId: String? = null,
     val closeReason: String? = null,
     val closeStatusMessage: String? = null,
     val closeAttempts: Int = 0,

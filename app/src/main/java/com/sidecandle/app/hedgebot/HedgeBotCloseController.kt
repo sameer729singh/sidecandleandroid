@@ -98,7 +98,7 @@ class HedgeBotCloseController(
         val closingId = persisted.activeClosingBasketId
         if (!closingId.isNullOrBlank() && persisted.closeState.isClosingOrVerifying) {
             val stillOpen = openPositions.count {
-                it.basketId == closingId && HedgeBotEngine.isCycleLegForBot(it, config)
+                it.basketId == closingId && HedgeBotEngine.isCycleLegForBot(it, config.magicNumber, symbolFilter = null)
             }
             if (stillOpen > 0) {
                 closeState = HedgeCloseState.VERIFYING
@@ -124,12 +124,12 @@ class HedgeBotCloseController(
             } else {
                 // All legs already closed before restart — finalize as COMPLETED cleanly
                 val closedLegs = adapter.getClosedPositions().filter {
-                    it.basketId == closingId && HedgeBotEngine.isCycleLegForBot(it, config)
+                    it.basketId == closingId && HedgeBotEngine.isCycleLegForBot(it, config.magicNumber, symbolFilter = null)
                 }
                 val finalPnl = round2(closedLegs.sumOf { it.realizedPnlUsd ?: 0.0 })
                 val summary = HedgeCycleCompletionSummary(
                     basketId = closingId,
-                    symbol = config.symbol,
+                    symbol = closedLegs.firstOrNull()?.symbol ?: config.symbol,
                     closeReason = persisted.activeClosingReason ?: "TP",
                     closedLegsCount = closedLegs.size,
                     targetProfitUsd = config.basketTpUsd,
@@ -165,17 +165,20 @@ class HedgeBotCloseController(
             }
         }
 
-        // Normal restart with open trades still running — keep NORMAL so monitoring resumes
-        val recoveredOpen = openPositions.filter { HedgeBotEngine.isCycleLegForBot(it, config) }
+        // Normal restart with open trades still running — rebuild ALL hedging groups & keep NORMAL so monitoring resumes
+        val recoveredOpen = openPositions.filter {
+            HedgeBotEngine.isCycleLegForBot(it, config.magicNumber, symbolFilter = null)
+        }
         if (recoveredOpen.isNotEmpty()) {
             closeState = HedgeCloseState.NORMAL
             activeClosingBasketId = null
             activeClosingReason = null
             remainingOpenLegsToClose = recoveredOpen.size
-            val cycleId = recoveredOpen.first().basketId.orEmpty()
-            lastStatusMessage = "Recovered active hedging cycle $cycleId (${recoveredOpen.size} open leg(s)). Monitoring resumed."
+            val groupIds = recoveredOpen.mapNotNull { it.basketId?.trim()?.takeIf(String::isNotEmpty) }.distinct()
+            val summaryIds = groupIds.joinToString(", ")
+            lastStatusMessage = "Recovered ${groupIds.size} hedging group(s) ($summaryIds) with ${recoveredOpen.size} total open leg(s). Monitoring resumed."
             adapter.log(
-                title = "Hedging Cycle Recovered ($cycleId)",
+                title = "Hedging Groups Recovered (${groupIds.size})",
                 detail = lastStatusMessage.orEmpty(),
                 isWarning = false
             )
@@ -260,7 +263,7 @@ class HedgeBotCloseController(
         }
 
         val initialOpen = adapter.getOpenPositions().filter {
-            it.basketId == basketId && HedgeBotEngine.isCycleLegForBot(it, config)
+            it.basketId == basketId && HedgeBotEngine.isCycleLegForBot(it, config.magicNumber, symbolFilter = null)
         }
         if (initialOpen.isEmpty() && !closeState.isClosingOrVerifying) {
             return HedgeCloseCycleResult(
@@ -381,7 +384,7 @@ class HedgeBotCloseController(
                     .filter {
                         it.executionStatus.equals("CLOSED", ignoreCase = true) &&
                             it.basketId == basketId &&
-                            HedgeBotEngine.isCycleLegForBot(it, config)
+                            HedgeBotEngine.isCycleLegForBot(it, config.magicNumber, symbolFilter = null)
                     }
                     .distinctBy { if (it.brokerOrderId.isNotBlank()) "T:${it.brokerOrderId}" else "ID:${it.id}" }
 

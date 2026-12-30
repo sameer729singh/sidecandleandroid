@@ -169,7 +169,8 @@ class PositionManager(
         hasAuthoritativeOrders: Boolean = false,
         accountMode: AccountMode = AccountMode.DEMO,
         accountId: String = "",
-        liveQuoteLookup: (String) -> BrokerInstrumentQuote? = { null }
+        liveQuoteLookup: (String) -> BrokerInstrumentQuote? = { null },
+        defaultHedgeMagicNumber: Int = com.sidecandle.app.hedgebot.HedgeBotDefaults.DEFAULT_MAGIC_NUMBER
     ): Int {
         if (lastSyncMs <= 0L) return 0
         val roomOpen = getOpenPositions()
@@ -250,6 +251,31 @@ class PositionManager(
                 val newCommUsd = commUsd ?: existingOpen.commissionUsd
                 val newAccountMode = accountMode.name
 
+                val parsedExisting = com.sidecandle.app.hedgebot.HedgeBotEngine.parseHedgeGroupComment(exPos.comment)
+                val existingTag = com.sidecandle.app.hedgebot.HedgeBotEngine.parseHedgeGroupComment(existingOpen.brokerResponse)
+                val keepTag = parsedExisting ?: existingTag
+                val updatedNote = if (keepTag != null) {
+                    "$syncNote • ${keepTag.groupId}${keepTag.legNumber?.let { "-L$it" }.orEmpty()}"
+                } else {
+                    syncNote
+                }
+                val parsedExistingIsBot = parsedExisting?.legNumber != null && parsedExisting.legNumber >= 2
+                val updatedBasketId = existingOpen.basketId?.takeIf { it.isNotBlank() } ?: parsedExisting?.groupId
+                val updatedOrigin = if (!existingOpen.basketId.isNullOrBlank()) {
+                    existingOpen.origin
+                } else if (parsedExisting != null) {
+                    if (parsedExistingIsBot) "BOT" else "MANUAL"
+                } else {
+                    existingOpen.origin
+                }
+                val updatedMagic = if (!existingOpen.basketId.isNullOrBlank()) {
+                    existingOpen.magicNumber
+                } else if (parsedExisting != null) {
+                    if (parsedExistingIsBot) defaultHedgeMagicNumber else 0
+                } else {
+                    existingOpen.magicNumber
+                }
+
                 val changed = newSymbol != existingOpen.symbol ||
                     newDirection != existingOpen.direction ||
                     abs(newLot - existingOpen.lotSize) > 1e-6 ||
@@ -258,7 +284,8 @@ class PositionManager(
                     newTp != existingOpen.takeProfit ||
                     abs(newSwapUsd - existingOpen.swapUsd) > 1e-4 ||
                     abs(newCommUsd - existingOpen.commissionUsd) > 1e-4 ||
-                    newAccountMode != existingOpen.accountMode
+                    newAccountMode != existingOpen.accountMode ||
+                    updatedBasketId != existingOpen.basketId
                 if (changed) {
                     val updated = existingOpen.copy(
                         symbol = newSymbol,
@@ -270,7 +297,10 @@ class PositionManager(
                         swapUsd = newSwapUsd,
                         commissionUsd = newCommUsd,
                         accountMode = newAccountMode,
-                        brokerResponse = syncNote,
+                        basketId = updatedBasketId,
+                        origin = updatedOrigin,
+                        magicNumber = updatedMagic,
+                        brokerResponse = updatedNote,
                         updatedAtEpochMs = System.currentTimeMillis()
                     )
                     repository.updateBrokerPosition(updated)
@@ -300,6 +330,14 @@ class PositionManager(
                 }
             val openedMs = ExnessOrderMapper.parseIsoEpochMs(exPos.createTime) ?: lastSyncMs
 
+            val parsedHedge = com.sidecandle.app.hedgebot.HedgeBotEngine.parseHedgeGroupComment(exPos.comment)
+            val parsedIsBot = parsedHedge?.legNumber != null && parsedHedge.legNumber >= 2
+            val restoredNote = if (parsedHedge != null) {
+                "$syncNote • ${parsedHedge.groupId}${parsedHedge.legNumber?.let { "-L$it" }.orEmpty()}"
+            } else {
+                syncNote
+            }
+
             if (existingAny != null) {
                 val isClosed = existingAny.executionStatus.equals("CLOSED", ignoreCase = true)
                 if (isClosed) {
@@ -308,6 +346,21 @@ class PositionManager(
                     if (lastSyncMs <= closedAt + 1_000L) {
                         continue
                     }
+                }
+                val keepGroupId = existingAny.basketId?.takeIf { it.isNotBlank() } ?: parsedHedge?.groupId
+                val keepOrigin = if (!existingAny.basketId.isNullOrBlank()) {
+                    existingAny.origin
+                } else if (parsedHedge != null) {
+                    if (parsedIsBot) "BOT" else "MANUAL"
+                } else {
+                    existingAny.origin
+                }
+                val keepMagic = if (!existingAny.basketId.isNullOrBlank()) {
+                    existingAny.magicNumber
+                } else if (parsedHedge != null) {
+                    if (parsedIsBot) defaultHedgeMagicNumber else 0
+                } else {
+                    existingAny.magicNumber
                 }
                 val updated = existingAny.copy(
                     brokerOrderId = ticket,
@@ -325,7 +378,10 @@ class PositionManager(
                     executionStatus = "OPEN",
                     closedAtEpochMs = null,
                     exitPrice = null,
-                    brokerResponse = syncNote,
+                    basketId = keepGroupId,
+                    origin = keepOrigin,
+                    magicNumber = keepMagic,
+                    brokerResponse = restoredNote,
                     updatedAtEpochMs = System.currentTimeMillis()
                 )
                 repository.updateBrokerPosition(updated)
@@ -333,6 +389,11 @@ class PositionManager(
                 continue
             }
 
+            val restoredStrategy = when {
+                parsedHedge != null && parsedIsBot -> com.sidecandle.app.hedgebot.HedgeBotDefaults.BOT_NAME
+                parsedHedge != null -> "HedgeBot Manual Entry"
+                else -> exPos.comment.ifBlank { "Exness Terminal" }
+            }
             repository.insertBrokerPosition(
                 BrokerPositionEntity(
                     brokerOrderId = ticket,
@@ -347,15 +408,16 @@ class PositionManager(
                     floatingPnlUsd = floatingUsd,
                     swapUsd = swapUsd ?: 0.0,
                     commissionUsd = commUsd ?: 0.0,
-                    strategyName = exPos.comment.ifBlank { "Exness Terminal" },
+                    strategyName = restoredStrategy,
                     executionMethod = BrokerExecutionMode.EXNESS_API.name,
                     accountMode = accountMode.name,
                     executionStatus = "OPEN",
-                    brokerResponse = syncNote,
+                    brokerResponse = restoredNote,
                     openedAtEpochMs = openedMs,
                     updatedAtEpochMs = System.currentTimeMillis(),
-                    origin = "MANUAL",
-                    magicNumber = 0
+                    basketId = parsedHedge?.groupId,
+                    origin = if (parsedIsBot) "BOT" else "MANUAL",
+                    magicNumber = if (parsedIsBot) defaultHedgeMagicNumber else 0
                 )
             )
             insertedCount++
