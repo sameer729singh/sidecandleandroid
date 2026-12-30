@@ -143,6 +143,14 @@ class ExnessTradingRepository(
         instrumentLabel = instrumentLabel
     )
 
+    suspend fun cancelOrder(
+        orderId: String,
+        idempotencyKey: String? = null
+    ): Result<ExnessOrderResult> = coordinator.cancelOrder(
+        orderId = orderId,
+        idempotencyKey = idempotencyKey
+    )
+
     fun clearHistory() = coordinator.clearHistory()
 
     /** Computes realized P&L across today's deals returned by Exness. */

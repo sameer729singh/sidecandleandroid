@@ -126,6 +126,7 @@ import java.util.Locale
 fun LivePositionsScreen(
     state: SideCandleUiState,
     onRefreshPositions: () -> Unit,
+    onRefreshPositionsSilent: () -> Unit = onRefreshPositions,
     onModifySlTp: (positionId: Long, newSl: Double?, newTp: Double?) -> Unit,
     onClosePosition: (positionId: Long) -> Unit,
     onCloseAllPositions: () -> Unit,
@@ -318,6 +319,11 @@ fun LivePositionsScreen(
 
         // 2. Clean Segmented Switch + Filter Pills
         item(key = "positions_segment_switch") {
+            LaunchedEffect(activeTab, account.connected) {
+                if (account.connected) {
+                    onRefreshPositionsSilent()
+                }
+            }
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SegmentedPillSwitch(
                     options = listOf(
@@ -341,33 +347,51 @@ fun LivePositionsScreen(
             }
         }
 
+        val syncError = account.lastOrderSyncError?.takeIf { it.isNotBlank() }
+        if (syncError != null && (
+                (activeTab == 0 && openPositions.isNotEmpty()) ||
+                (activeTab == 1 && pendingOrders.isNotEmpty())
+            )
+        ) {
+            item(key = "positions_sync_error_banner") {
+                OrderSyncErrorBanner(errorMessage = syncError, onRetry = onRefreshPositions)
+            }
+        }
+
         // 3. Active List Content with staggered entrance & smooth close collapse
         if (activeTab == 0) {
             if (openPositions.isEmpty()) {
                 item(key = "positions_empty") {
-                    EmptyStateCard(
-                        icon = Icons.Filled.Layers,
-                        title = "No Open Positions",
-                        description = "Open a Buy or Sell trade on the Trade tab or turn on Auto Trading. Live P/L, SL/TP editing, and quick close controls appear here.",
-                        accentColor = BullishEmerald,
-                        action = {
-                            Button(
-                                onClick = onOpenManualTrade,
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = BullishEmerald,
-                                    contentColor = OnBullishEmerald
-                                ),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("positions_empty_open_trade_button")
-                            ) {
-                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Open Trade", fontWeight = FontWeight.Bold)
+                    if (syncError != null) {
+                        OrderSyncErrorStateCard(
+                            errorMessage = syncError,
+                            onRetry = onRefreshPositions
+                        )
+                    } else {
+                        EmptyStateCard(
+                            icon = Icons.Filled.Layers,
+                            title = "No Open Positions",
+                            description = "Open a Buy or Sell trade on the Trade tab or turn on Auto Trading. Live P/L, SL/TP editing, and quick close controls appear here.",
+                            accentColor = BullishEmerald,
+                            action = {
+                                Button(
+                                    onClick = onOpenManualTrade,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = BullishEmerald,
+                                        contentColor = OnBullishEmerald
+                                    ),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("positions_empty_open_trade_button")
+                                ) {
+                                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Open Trade", fontWeight = FontWeight.Bold)
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
             } else if (visibleBaskets.isEmpty() && visibleStandalone.isEmpty()) {
                 item(key = "positions_filter_empty") {
@@ -535,23 +559,30 @@ fun LivePositionsScreen(
         } else {
             if (pendingOrders.isEmpty()) {
                 item(key = "pending_empty") {
-                    EmptyStateCard(
-                        icon = Icons.Filled.Schedule,
-                        title = "No Pending Orders",
-                        description = "Limit and Stop orders waiting for your target entry price will appear here with instant cancel controls.",
-                        accentColor = GoldAmber,
-                        action = {
-                            OutlinedButton(
-                                onClick = onOpenManualTrade,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("pending_empty_open_trade_button")
-                            ) {
-                                Text("Place Pending Order", fontWeight = FontWeight.SemiBold)
+                    if (syncError != null) {
+                        OrderSyncErrorStateCard(
+                            errorMessage = syncError,
+                            onRetry = onRefreshPositions
+                        )
+                    } else {
+                        EmptyStateCard(
+                            icon = Icons.Filled.Schedule,
+                            title = "No Pending Orders",
+                            description = "Limit and Stop orders waiting for your target entry price will appear here with instant cancel controls.",
+                            accentColor = GoldAmber,
+                            action = {
+                                OutlinedButton(
+                                    onClick = onOpenManualTrade,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("pending_empty_open_trade_button")
+                                ) {
+                                    Text("Place Pending Order", fontWeight = FontWeight.SemiBold)
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
             } else {
                 itemsIndexed(
@@ -1373,7 +1404,7 @@ private fun PendingOrderPositionCard(
                                 color = accent
                             )
                             Text(
-                                text = "${String.format(Locale.US, "%.2f", order.lotSize)} lot • ${order.strategyName}",
+                                text = "#${order.orderId} • ${String.format(Locale.US, "%.2f", order.lotSize)} lot • ${order.strategyName}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,

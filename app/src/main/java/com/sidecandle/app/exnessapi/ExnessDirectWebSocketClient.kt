@@ -187,6 +187,7 @@ class ExnessDirectWebSocketClient(
         eventsSocket = httpClient.newWebSocket(reqBuilder.build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 eventsAttempt = 0
+                runCatching { android.util.Log.i("ExnessOrderSync", "WS events connected (code=${response.code})") }
                 sendEventSubscribe(webSocket, "transactions")
                 sendEventSubscribe(webSocket, "account_state")
             }
@@ -198,6 +199,7 @@ class ExnessDirectWebSocketClient(
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (webSocket === eventsSocket) {
                     eventsSocket = null
+                    runCatching { android.util.Log.w("ExnessOrderSync", "WS events closed code=$code reason=$reason") }
                     scheduleEventsReconnect()
                 }
             }
@@ -205,6 +207,12 @@ class ExnessDirectWebSocketClient(
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (webSocket === eventsSocket) {
                     eventsSocket = null
+                    runCatching {
+                        android.util.Log.w(
+                            "ExnessOrderSync",
+                            "WS events failure code=${response?.code} err=${ExnessSecretScrubber.scrub(t.message ?: t::class.java.simpleName)}"
+                        )
+                    }
                     scheduleEventsReconnect()
                 }
             }
@@ -234,15 +242,24 @@ class ExnessDirectWebSocketClient(
         webSocket.send(frame.toString())
     }
 
-    private fun handleServerEventMessage(text: String) {
+    internal fun handleServerEventMessage(text: String) {
         runCatching {
             val obj = JSONObject(text)
-            when (obj.optString("event_type", "")) {
+            val eventType = obj.optString("event_type", "")
+            when (eventType) {
                 "trading_state_snapshot" -> {
                     val snap = ExnessDirectClient.parseSnapshot(text)
+                    val openCount = ExnessOrderMapper.filterActiveOpenPositions(snap.openPositions).size
+                    val pendingCount = ExnessOrderMapper.filterActivePendingOrders(snap.activeOrders).size
+                    runCatching {
+                        android.util.Log.i(
+                            "ExnessOrderSync",
+                            "WS trading_state_snapshot openPos=$openCount pending=$pendingCount ordersRaw=${snap.activeOrders.size} ts=${snap.syncedAtMs}"
+                        )
+                    }
                     onSnapshot(snap)
                 }
-                "account_state" -> {
+                "account_state", "account_state_event" -> {
                     val p = obj.optJSONObject("payload") ?: return
                     val bal = p.optString("balance", "0.00")
                     val eq = p.optString("equity", "0.00")
@@ -263,8 +280,16 @@ class ExnessDirectWebSocketClient(
                     )
                 }
                 "transaction_event" -> {
+                    runCatching { android.util.Log.i("ExnessOrderSync", "WS transaction_event received status=${obj.optString("status")}") }
                     onTransactionEvent(obj)
                 }
+            }
+        }.onFailure { err ->
+            runCatching {
+                android.util.Log.e(
+                    "ExnessOrderSync",
+                    "WS event parse error: ${ExnessSecretScrubber.scrub(err.message ?: err::class.java.simpleName)}"
+                )
             }
         }
     }

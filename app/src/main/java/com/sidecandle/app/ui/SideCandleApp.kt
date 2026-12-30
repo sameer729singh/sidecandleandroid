@@ -738,6 +738,9 @@ private fun SideCandleAuthenticatedApp(
                                         viewModel.refreshBrokerAccount()
                                         scope.launch { exnessTradingRepository.refreshAll() }
                                     },
+                                    onRefreshBrokerSilent = {
+                                        viewModel.refreshBrokerAccount(silent = true, includeDeals = false)
+                                    },
                                     onOpenAccountDashboard = {
                                         navController.navigate(SideCandleRoutes.SETTINGS)
                                     },
@@ -789,7 +792,7 @@ private fun SideCandleAuthenticatedApp(
                                     onSelectChartSymbol = viewModel::selectChartSymbol,
                                     onSelectChartTimeframe = viewModel::selectChartTimeframe,
                                     onSaveAutoTradingConfig = viewModel::saveAutoTradingConfig,
-                                    onRefreshBroker = viewModel::refreshBrokerAccount,
+                                    onRefreshBroker = { viewModel.refreshBrokerAccount() },
                                     onOpenBrokerAccount = {
                                         navController.navigate(SideCandleRoutes.BROKER_ACCOUNT)
                                     },
@@ -907,7 +910,10 @@ private fun SideCandleAuthenticatedApp(
                             composable(SideCandleRoutes.LIVE_POSITIONS) {
                                 LivePositionsScreen(
                                     state = state,
-                                    onRefreshPositions = viewModel::refreshBrokerAccount,
+                                    onRefreshPositions = { viewModel.refreshBrokerAccount() },
+                                    onRefreshPositionsSilent = {
+                                        viewModel.refreshBrokerAccount(silent = true, includeDeals = false)
+                                    },
                                     onModifySlTp = viewModel::modifyBrokerPositionSlTp,
                                     onClosePosition = viewModel::closeBrokerPosition,
                                     onCloseAllPositions = viewModel::closeAllBrokerPositions,

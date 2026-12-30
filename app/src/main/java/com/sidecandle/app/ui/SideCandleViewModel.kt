@@ -456,7 +456,8 @@ class SideCandleViewModel(application: Application) : AndroidViewModel(applicati
         }
         viewModelScope.launch {
             autoTradingOrchestrator.positionMetadataList.collect { openPos ->
-                _uiState.update { it.copy(openBrokerPositions = openPos) }
+                val deduped = openPos.distinctBy { it.brokerOrderId.trim().ifBlank { "id:${it.id}" } }
+                _uiState.update { it.copy(openBrokerPositions = deduped) }
             }
         }
         viewModelScope.launch {
@@ -491,7 +492,8 @@ class SideCandleViewModel(application: Application) : AndroidViewModel(applicati
         }
         viewModelScope.launch {
             autoTradingOrchestrator.pendingOrders.collect { pending ->
-                _uiState.update { it.copy(pendingBrokerOrders = pending) }
+                val deduped = pending.distinctBy { it.orderId.trim() }
+                _uiState.update { it.copy(pendingBrokerOrders = deduped) }
             }
         }
         viewModelScope.launch {
@@ -1430,16 +1432,18 @@ class SideCandleViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun refreshBrokerAccount() {
+    fun refreshBrokerAccount(silent: Boolean = false, includeDeals: Boolean = true) {
         viewModelScope.launch {
-            val snap = autoTradingOrchestrator.refreshAccountSnapshot()
-            _messages.emit(
-                if (snap.connected) {
-                    "Exness refreshed • Balance $${String.format(Locale.US, "%,.2f", snap.balance)} • Equity $${String.format(Locale.US, "%,.2f", snap.equity)}"
-                } else {
-                    "Exness disconnected — open Settings → Exness Connection"
-                }
-            )
+            val snap = autoTradingOrchestrator.refreshAccountSnapshot(forceDeals = includeDeals)
+            if (!silent) {
+                _messages.emit(
+                    when {
+                        !snap.connected -> "Exness disconnected — open Settings → Exness Connection"
+                        !snap.lastOrderSyncError.isNullOrBlank() -> "Exness sync error: ${snap.lastOrderSyncError}"
+                        else -> "Exness refreshed • Balance $${String.format(Locale.US, "%,.2f", snap.balance)} • Equity $${String.format(Locale.US, "%,.2f", snap.equity)}"
+                    }
+                )
+            }
         }
     }
 

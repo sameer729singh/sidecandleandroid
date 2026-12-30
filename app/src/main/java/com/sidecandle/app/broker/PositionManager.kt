@@ -4,12 +4,16 @@ import com.sidecandle.app.data.SideCandleRepository
 import com.sidecandle.app.db.BrokerPositionEntity
 import com.sidecandle.app.domain.AccountMode
 import com.sidecandle.app.exnessapi.ExnessDealItem
+import com.sidecandle.app.exnessapi.ExnessOrder
+import com.sidecandle.app.exnessapi.ExnessOrderMapper
 import com.sidecandle.app.exnessapi.ExnessPosition
+import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.round
 
 /**
  * PositionManager — manages open positions in Room persistence, marks them to market
- * from the existing chart price feed, reconciles externally closed Exness trades,
+ * from the existing chart price feed, reconciles externally opened/modified/closed Exness trades,
  * and handles SL/TP modification and closing.
  */
 class PositionManager(
@@ -38,7 +42,8 @@ class PositionManager(
         brokerResponse: String,
         basketId: String? = null,
         origin: String = "MANUAL",
-        magicNumber: Int = 0
+        magicNumber: Int = 0,
+        accountMode: String = AccountMode.DEMO.name
     ): Long {
         val floating = ProfitLossCalculator.calculatePnlUsd(
             symbol = symbol,
@@ -61,7 +66,7 @@ class PositionManager(
                 floatingPnlUsd = floating,
                 strategyName = strategyName,
                 executionMethod = BrokerExecutionMode.EXNESS_API.name,
-                accountMode = AccountMode.DEMO.name,
+                accountMode = accountMode,
                 executionStatus = "OPEN",
                 brokerResponse = brokerResponse,
                 basketId = basketId,
@@ -147,9 +152,10 @@ class PositionManager(
 
     /**
      * Reconciles Room open Exness positions against a verified snapshot from the Exness broker.
-     * - Marks any trade missing from [exnessOpenPositions] (e.g., closed on Exness website or SL/TP hit)
+     * - Inserts active Exness positions missing from Room (for example, opened directly in Exness MT5).
+     * - Marks any trade missing from [exnessOpenPositions] (e.g., closed on Exness terminal or SL/TP hit)
      *   as CLOSED using matching deal history when available.
-     * - Syncs external volume/SL/TP changes for trades that remain open.
+     * - Syncs external symbol/direction/volume/entry/SL/TP/swap/commission changes for trades still open.
      *
      * Guard: Caller must only invoke this when Exness is connected, authenticated, and [lastSyncMs] > 0.
      * Returns the number of positions closed during reconciliation.
@@ -158,21 +164,26 @@ class PositionManager(
         exnessOpenPositions: List<ExnessPosition>,
         exnessDeals: List<ExnessDealItem>,
         lastSyncMs: Long,
-        currencyToUsdRate: Double = 1.0
+        currencyToUsdRate: Double = 1.0,
+        activeOrders: List<ExnessOrder> = emptyList(),
+        hasAuthoritativeOrders: Boolean = false,
+        accountMode: AccountMode = AccountMode.DEMO,
+        accountId: String = "",
+        liveQuoteLookup: (String) -> BrokerInstrumentQuote? = { null }
     ): Int {
         if (lastSyncMs <= 0L) return 0
         val roomOpen = getOpenPositions()
-        if (roomOpen.isEmpty()) return 0
         val safeRate = currencyToUsdRate.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
 
-        val openByTicket = exnessOpenPositions
-            .filter { it.positionId.isNotBlank() && !it.state.equals("closed", ignoreCase = true) }
+        val activeExnessPositions = ExnessOrderMapper.filterActiveOpenPositions(exnessOpenPositions)
+        val openByTicket = activeExnessPositions.associateBy { it.positionId.trim() }
+        val activeSltpByPosId = ExnessOrderMapper.filterActiveSltpOrders(activeOrders)
             .associateBy { it.positionId.trim() }
 
         var closedCount = 0
         val closedTargets = findExternallyClosedPositions(
             roomOpenPositions = roomOpen,
-            exnessOpenPositions = exnessOpenPositions,
+            exnessOpenPositions = activeExnessPositions,
             lastSyncMs = lastSyncMs
         )
         for (pos in closedTargets) {
@@ -183,9 +194,9 @@ class PositionManager(
             val dealSwapUsd = deal?.swap?.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { it * safeRate } ?: 0.0
             val dealCommUsd = deal?.commission?.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { it * safeRate } ?: 0.0
             val realizedPnl = if (dealProfitUsd != null) {
-                kotlin.math.round((dealProfitUsd + dealSwapUsd + dealCommUsd) * 100.0) / 100.0
+                round((dealProfitUsd + dealSwapUsd + dealCommUsd) * 100.0) / 100.0
             } else {
-                kotlin.math.round((pos.floatingPnlUsd + pos.swapUsd + pos.commissionUsd) * 100.0) / 100.0
+                round((pos.floatingPnlUsd + pos.swapUsd + pos.commissionUsd) * 100.0) / 100.0
             }
             val note = if (deal != null) {
                 "Closed externally on Exness (deal #${deal.dealId})"
@@ -196,50 +207,174 @@ class PositionManager(
             closedCount++
         }
 
-        // Sync external modifications (partial close volume, SL/TP, swap/commission) on positions still open
-        for (pos in roomOpen) {
-            if (!pos.executionMethod.equals(BrokerExecutionMode.EXNESS_API.name, ignoreCase = true)) continue
-            val ticket = pos.brokerOrderId.trim()
-            if (ticket.isBlank()) continue
-            val exPos = openByTicket[ticket] ?: continue
+        val roomOpenByTicket = roomOpen
+            .filter {
+                it.executionMethod.equals(BrokerExecutionMode.EXNESS_API.name, ignoreCase = true) &&
+                    it.brokerOrderId.isNotBlank()
+            }
+            .associateBy { it.brokerOrderId.trim() }
 
-            val newLot = exPos.volume.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: pos.lotSize
-            val newSl = if (exPos.stopLossPrice.isBlank()) {
-                pos.stopLoss
-            } else {
-                exPos.stopLossPrice.toDoubleOrNull()?.takeIf { it > 0.0 }
+        var insertedCount = 0
+        var updatedCount = 0
+        val syncNote = if (accountId.isNotBlank()) "Synced from Exness #$accountId" else "Synced from Exness"
+
+        for (exPos in activeExnessPositions) {
+            val ticket = exPos.positionId.trim()
+            if (ticket.isBlank()) continue
+            val sltpOrder = activeSltpByPosId[ticket]
+            val symbol = InstrumentSymbolResolver.stripBrokerSuffix(exPos.instrument)
+                .ifBlank { InstrumentSymbolResolver.normalize(exPos.instrument) }
+            val direction = exPos.direction.trim().uppercase(Locale.US).ifBlank { "BUY" }
+            val lot = exPos.volume.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+            val entry = exPos.openPrice.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+            val rawSl = resolveSlTpPrice(exPos.stopLossPrice, sltpOrder?.stopLossPrice)
+            val rawTp = resolveSlTpPrice(exPos.takeProfitPrice, sltpOrder?.takeProfitPrice)
+            val hasSlInfo = exPos.stopLossPrice.isNotBlank() || sltpOrder?.stopLossPrice?.isNotBlank() == true
+            val hasTpInfo = exPos.takeProfitPrice.isNotBlank() || sltpOrder?.takeProfitPrice?.isNotBlank() == true
+            val swapUsd = exPos.swap.toDoubleOrNull()?.takeIf { it.isFinite() }?.let {
+                round(it * safeRate * 100.0) / 100.0
             }
-            val newTp = if (exPos.takeProfitPrice.isBlank()) {
-                pos.takeProfit
-            } else {
-                exPos.takeProfitPrice.toDoubleOrNull()?.takeIf { it > 0.0 }
+            val commUsd = exPos.commission.toDoubleOrNull()?.takeIf { it.isFinite() }?.let {
+                round(it * safeRate * 100.0) / 100.0
             }
-            val newSwapUsd = exPos.swap.toDoubleOrNull()?.takeIf { it.isFinite() }?.let {
-                kotlin.math.round(it * safeRate * 100.0) / 100.0
-            } ?: pos.swapUsd
-            val newCommUsd = exPos.commission.toDoubleOrNull()?.takeIf { it.isFinite() }?.let {
-                kotlin.math.round(it * safeRate * 100.0) / 100.0
-            } ?: pos.commissionUsd
-            val lotChanged = abs(newLot - pos.lotSize) > 1e-6
-            val slChanged = newSl != pos.stopLoss
-            val tpChanged = newTp != pos.takeProfit
-            val swapChanged = abs(newSwapUsd - pos.swapUsd) > 1e-4
-            val commChanged = abs(newCommUsd - pos.commissionUsd) > 1e-4
-            if (lotChanged || slChanged || tpChanged || swapChanged || commChanged) {
-                val updated = pos.copy(
-                    lotSize = newLot,
-                    stopLoss = newSl,
-                    takeProfit = newTp,
-                    swapUsd = newSwapUsd,
-                    commissionUsd = newCommUsd,
-                    brokerResponse = "Synced from Exness",
+
+            val existingOpen = roomOpenByTicket[ticket]
+            if (existingOpen != null) {
+                val newSymbol = symbol.ifBlank { existingOpen.symbol }
+                val newDirection = direction.ifBlank { existingOpen.direction }
+                val newLot = lot ?: existingOpen.lotSize
+                val newEntry = entry ?: existingOpen.entryPrice
+                val newSl = if (hasAuthoritativeOrders || hasSlInfo) rawSl else existingOpen.stopLoss
+                val newTp = if (hasAuthoritativeOrders || hasTpInfo) rawTp else existingOpen.takeProfit
+                val newSwapUsd = swapUsd ?: existingOpen.swapUsd
+                val newCommUsd = commUsd ?: existingOpen.commissionUsd
+                val newAccountMode = accountMode.name
+
+                val changed = newSymbol != existingOpen.symbol ||
+                    newDirection != existingOpen.direction ||
+                    abs(newLot - existingOpen.lotSize) > 1e-6 ||
+                    abs(newEntry - existingOpen.entryPrice) > 1e-8 ||
+                    newSl != existingOpen.stopLoss ||
+                    newTp != existingOpen.takeProfit ||
+                    abs(newSwapUsd - existingOpen.swapUsd) > 1e-4 ||
+                    abs(newCommUsd - existingOpen.commissionUsd) > 1e-4 ||
+                    newAccountMode != existingOpen.accountMode
+                if (changed) {
+                    val updated = existingOpen.copy(
+                        symbol = newSymbol,
+                        direction = newDirection,
+                        lotSize = newLot,
+                        entryPrice = newEntry,
+                        stopLoss = newSl,
+                        takeProfit = newTp,
+                        swapUsd = newSwapUsd,
+                        commissionUsd = newCommUsd,
+                        accountMode = newAccountMode,
+                        brokerResponse = syncNote,
+                        updatedAtEpochMs = System.currentTimeMillis()
+                    )
+                    repository.updateBrokerPosition(updated)
+                    updatedCount++
+                }
+                continue
+            }
+
+            val syncIdemKey = "exness-sync-$ticket"
+            val existingAny = repository.findBrokerPositionByOrderId(ticket)
+                ?: repository.findBrokerPositionByIdempotency(syncIdemKey)
+
+            val quote = liveQuoteLookup(symbol)
+            val entryVal = entry ?: 0.0
+            val lotVal = lot ?: 0.0
+            val markPrice = exPos.currentPrice.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+                ?: quote?.let { if (direction == "BUY") it.bid else it.ask }?.takeIf { it.isFinite() && it > 0.0 }
+                ?: entryVal
+            val brokerProfitUsd = exPos.profit.toDoubleOrNull()
+                ?.takeIf { it.isFinite() && abs(it) > 1e-9 }
+                ?.let { round(it * safeRate * 100.0) / 100.0 }
+            val floatingUsd = brokerProfitUsd
+                ?: if (entryVal > 0.0 && markPrice > 0.0 && lotVal > 0.0) {
+                    ProfitLossCalculator.calculatePnlUsd(symbol, direction, entryVal, markPrice, lotVal)
+                } else {
+                    0.0
+                }
+            val openedMs = ExnessOrderMapper.parseIsoEpochMs(exPos.createTime) ?: lastSyncMs
+
+            if (existingAny != null) {
+                val isClosed = existingAny.executionStatus.equals("CLOSED", ignoreCase = true)
+                if (isClosed) {
+                    val closedAt = existingAny.closedAtEpochMs ?: 0L
+                    // Avoid resurrecting a trade from an in-flight snapshot taken right as we closed it.
+                    if (lastSyncMs <= closedAt + 1_000L) {
+                        continue
+                    }
+                }
+                val updated = existingAny.copy(
+                    brokerOrderId = ticket,
+                    symbol = symbol.ifBlank { existingAny.symbol },
+                    direction = direction.ifBlank { existingAny.direction },
+                    lotSize = lot ?: existingAny.lotSize,
+                    entryPrice = entry ?: existingAny.entryPrice,
+                    currentPrice = markPrice.takeIf { it > 0.0 } ?: existingAny.currentPrice,
+                    stopLoss = if (hasAuthoritativeOrders || hasSlInfo) rawSl else existingAny.stopLoss,
+                    takeProfit = if (hasAuthoritativeOrders || hasTpInfo) rawTp else existingAny.takeProfit,
+                    floatingPnlUsd = floatingUsd,
+                    swapUsd = swapUsd ?: existingAny.swapUsd,
+                    commissionUsd = commUsd ?: existingAny.commissionUsd,
+                    accountMode = accountMode.name,
+                    executionStatus = "OPEN",
+                    closedAtEpochMs = null,
+                    exitPrice = null,
+                    brokerResponse = syncNote,
                     updatedAtEpochMs = System.currentTimeMillis()
                 )
                 repository.updateBrokerPosition(updated)
+                updatedCount++
+                continue
+            }
+
+            repository.insertBrokerPosition(
+                BrokerPositionEntity(
+                    brokerOrderId = ticket,
+                    idempotencyKey = syncIdemKey,
+                    symbol = symbol,
+                    direction = direction,
+                    lotSize = lotVal,
+                    entryPrice = entryVal,
+                    currentPrice = markPrice,
+                    stopLoss = rawSl,
+                    takeProfit = rawTp,
+                    floatingPnlUsd = floatingUsd,
+                    swapUsd = swapUsd ?: 0.0,
+                    commissionUsd = commUsd ?: 0.0,
+                    strategyName = exPos.comment.ifBlank { "Exness Terminal" },
+                    executionMethod = BrokerExecutionMode.EXNESS_API.name,
+                    accountMode = accountMode.name,
+                    executionStatus = "OPEN",
+                    brokerResponse = syncNote,
+                    openedAtEpochMs = openedMs,
+                    updatedAtEpochMs = System.currentTimeMillis(),
+                    origin = "MANUAL",
+                    magicNumber = 0
+                )
+            )
+            insertedCount++
+        }
+
+        if (insertedCount > 0 || updatedCount > 0 || closedCount > 0) {
+            runCatching {
+                android.util.Log.i(
+                    "ExnessOrderSync",
+                    "RECONCILE acct=$accountId inserted=$insertedCount updated=$updatedCount closed=$closedCount totalBroker=${openByTicket.size} ts=$lastSyncMs"
+                )
             }
         }
         return closedCount
     }
+
+    private fun resolveSlTpPrice(positionValue: String, sltpOrderValue: String?): Double? =
+        positionValue.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+            ?: sltpOrderValue?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
 
     companion object {
         /**

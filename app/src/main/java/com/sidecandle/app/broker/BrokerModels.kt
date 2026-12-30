@@ -151,6 +151,7 @@ data class BrokerAccountSnapshot(
     val connected: Boolean = false,
     val statusMessage: String = "Exness API disconnected — open Settings → Exness Connection",
     val lastSyncedEpochMs: Long = 0L,
+    val lastOrderSyncError: String? = null,
     val availableInstruments: List<String> = DEFAULT_INSTRUMENTS
 ) {
     companion object {

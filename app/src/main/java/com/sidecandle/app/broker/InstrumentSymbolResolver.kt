@@ -15,10 +15,15 @@ object InstrumentSymbolResolver {
     fun normalize(symbol: String): String =
         symbol.trim().uppercase(Locale.US).replace("/", "").replace("-", "")
 
-    fun toCanonicalChartSymbol(symbol: String): String {
+    fun stripBrokerSuffix(symbol: String): String {
         val rawNorm = normalize(symbol)
         if (rawNorm.isBlank()) return rawNorm
-        val raw = if (BROKER_SUFFIX_REGEX.matches(rawNorm)) rawNorm.dropLast(1) else rawNorm
+        return if (BROKER_SUFFIX_REGEX.matches(rawNorm)) rawNorm.dropLast(1) else rawNorm
+    }
+
+    fun toCanonicalChartSymbol(symbol: String): String {
+        val raw = stripBrokerSuffix(symbol)
+        if (raw.isBlank()) return raw
         return when (raw) {
             "BTCUSD" -> "BTCUSDT"
             "ETHUSD" -> "ETHUSDT"

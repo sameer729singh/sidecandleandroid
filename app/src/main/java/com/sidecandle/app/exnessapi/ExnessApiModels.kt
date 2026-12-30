@@ -109,7 +109,13 @@ data class ExnessOrder(
     val volume: String = "",
     val price: String = "",
     val state: String = "",
-    val positionId: String = ""
+    val positionId: String = "",
+    val stopLossPrice: String = "",
+    val takeProfitPrice: String = "",
+    val createTime: String = "",
+    val updateTime: String = "",
+    val reason: String = "",
+    val comment: String = ""
 )
 
 data class ExnessDealItem(
@@ -237,6 +243,8 @@ data class ExnessApiUiState(
     val dailyLossUsd: Double = 0.0,
     val latencyMs: Int = 0,
     val lastSyncMs: Long = 0L,
+    val lastOrderSyncMs: Long = 0L,
+    val lastOrderSyncError: String? = null,
     val statusBanner: String = "Open Settings → Hosted Exness Server to connect your API key.",
     val statusIsError: Boolean = false,
     val history: List<ExnessApiHistoryEntry> = emptyList(),
@@ -361,3 +369,109 @@ object ExnessMarginCalculator {
         return (lotSize * contract * price) / lev
     }
 }
+
+/**
+ * Pure mapper separating official Exness Trader API v1 snapshot entries into:
+ * - Active open positions (`positions[]` with state != "closed")
+ * - Active pending orders (`orders[]` with limit/stop types and non-terminal state)
+ * - Active SL/TP protective orders (`orders[]` with `order_type == "sltp"` linked by `position_id`)
+ */
+object ExnessOrderMapper {
+    private val TERMINAL_ORDER_STATES = setOf("filled", "cancelled", "canceled", "rejected", "expired", "closed")
+    private val PENDING_ORDER_TYPES = setOf("limit", "stop", "stoplimit", "buy_limit", "sell_limit", "buy_stop", "sell_stop")
+
+    fun isActiveOpenPosition(pos: ExnessPosition): Boolean {
+        if (pos.positionId.isBlank()) return false
+        return !pos.state.trim().equals("closed", ignoreCase = true)
+    }
+
+    fun filterActiveOpenPositions(positions: List<ExnessPosition>): List<ExnessPosition> =
+        positions
+            .filter(::isActiveOpenPosition)
+            .distinctBy { it.positionId.trim() }
+
+    fun isActiveSltpOrder(order: ExnessOrder): Boolean {
+        if (order.positionId.isBlank()) return false
+        val type = order.orderType.trim().lowercase(Locale.US)
+        val state = order.state.trim().lowercase(Locale.US)
+        return type == "sltp" && state !in TERMINAL_ORDER_STATES
+    }
+
+    fun filterActiveSltpOrders(orders: List<ExnessOrder>): List<ExnessOrder> =
+        orders.filter(::isActiveSltpOrder)
+
+    fun isActivePendingOrder(order: ExnessOrder): Boolean {
+        if (order.orderId.isBlank()) return false
+        val type = order.orderType.trim().lowercase(Locale.US)
+        val state = order.state.trim().lowercase(Locale.US)
+        return type in PENDING_ORDER_TYPES && state !in TERMINAL_ORDER_STATES
+    }
+
+    fun filterActivePendingOrders(orders: List<ExnessOrder>): List<ExnessOrder> =
+        orders
+            .filter(::isActivePendingOrder)
+            .distinctBy { it.orderId.trim() }
+
+    fun resolvePendingOrderTypeAndDirection(
+        order: ExnessOrder
+    ): Pair<com.sidecandle.app.broker.OrderExecutionType, String>? {
+        val rawType = order.orderType.trim().lowercase(Locale.US)
+        val rawSide = order.side.trim().uppercase(Locale.US)
+        return when (rawType) {
+            "buy_limit" -> com.sidecandle.app.broker.OrderExecutionType.BUY_LIMIT to "BUY"
+            "sell_limit" -> com.sidecandle.app.broker.OrderExecutionType.SELL_LIMIT to "SELL"
+            "buy_stop" -> com.sidecandle.app.broker.OrderExecutionType.BUY_STOP to "BUY"
+            "sell_stop" -> com.sidecandle.app.broker.OrderExecutionType.SELL_STOP to "SELL"
+            "limit" -> if (rawSide == "SELL") {
+                com.sidecandle.app.broker.OrderExecutionType.SELL_LIMIT to "SELL"
+            } else if (rawSide == "BUY") {
+                com.sidecandle.app.broker.OrderExecutionType.BUY_LIMIT to "BUY"
+            } else null
+            "stop", "stoplimit" -> if (rawSide == "SELL") {
+                com.sidecandle.app.broker.OrderExecutionType.SELL_STOP to "SELL"
+            } else if (rawSide == "BUY") {
+                com.sidecandle.app.broker.OrderExecutionType.BUY_STOP to "BUY"
+            } else null
+            else -> null
+        }
+    }
+
+    fun toBrokerPendingOrders(
+        orders: List<ExnessOrder>,
+        fallbackTimestampMs: Long = System.currentTimeMillis()
+    ): List<com.sidecandle.app.broker.BrokerPendingOrder> =
+        filterActivePendingOrders(orders).mapNotNull { order ->
+            val (execType, direction) = resolvePendingOrderTypeAndDirection(order) ?: return@mapNotNull null
+            val symbol = com.sidecandle.app.broker.InstrumentSymbolResolver.stripBrokerSuffix(order.instrument)
+                .ifBlank { order.instrument.trim().uppercase(Locale.US) }
+            val volume = order.volume.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+            val price = order.price.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+            val sl = order.stopLossPrice.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+            val tp = order.takeProfitPrice.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+            val createdMs = parseIsoEpochMs(order.createTime) ?: fallbackTimestampMs
+            com.sidecandle.app.broker.BrokerPendingOrder(
+                orderId = order.orderId.trim(),
+                idempotencyKey = "exness-ord-${order.orderId.trim()}",
+                symbol = symbol,
+                direction = direction,
+                orderType = execType,
+                lotSize = volume,
+                entryPrice = price,
+                stopLoss = sl,
+                takeProfit = tp,
+                origin = com.sidecandle.app.broker.TradeOrigin.MANUAL,
+                strategyName = order.comment.ifBlank { "Exness Terminal" },
+                status = order.state.ifBlank { "placed" }.uppercase(Locale.US),
+                createdAtEpochMs = createdMs
+            )
+        }
+
+    fun parseIsoEpochMs(raw: String?): Long? {
+        val cleaned = raw?.trim().orEmpty()
+        if (cleaned.isEmpty() || cleaned.equals("null", ignoreCase = true)) return null
+        return runCatching { java.time.Instant.parse(cleaned).toEpochMilli() }
+            .recoverCatching { java.time.OffsetDateTime.parse(cleaned).toInstant().toEpochMilli() }
+            .getOrNull()
+    }
+}
+

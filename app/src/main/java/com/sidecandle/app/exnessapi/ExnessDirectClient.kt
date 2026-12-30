@@ -977,8 +977,44 @@ class ExnessDirectClient(
 
     private fun fetchSnapshot(creds: ExnessCredentials, apUrl: String): ExnessSnapshotBundle {
         val acctId = creds.accountId.trim()
-        val body = signedRequest(creds, apUrl, "GET", "/v1/trading/accounts/$acctId/snapshot")
-        return parseSnapshot(body)
+        val path = "/v1/trading/accounts/$acctId/snapshot"
+        val host = extractHost(apUrl)
+        val ts = System.currentTimeMillis()
+        runCatching {
+            android.util.Log.i("ExnessOrderSync", "REQ GET $host$path acct=$acctId ts=$ts")
+        }
+        val body = try {
+            signedRequest(creds, apUrl, "GET", path)
+        } catch (e: Exception) {
+            runCatching {
+                android.util.Log.e(
+                    "ExnessOrderSync",
+                    "ERR GET $host$path acct=$acctId ts=$ts err=${ExnessSecretScrubber.scrub(e.message ?: e::class.java.simpleName)}"
+                )
+            }
+            throw e
+        }
+        val snap = try {
+            parseSnapshot(body)
+        } catch (e: Exception) {
+            runCatching {
+                android.util.Log.e(
+                    "ExnessOrderSync",
+                    "PARSE_ERR GET $host$path acct=$acctId bytes=${body.length} err=${ExnessSecretScrubber.scrub(e.message ?: e::class.java.simpleName)}"
+                )
+            }
+            throw ExnessUpstreamException(502, "SNAPSHOT_PARSE_ERROR", message = "Failed to parse Exness snapshot: ${e.message}")
+        }
+        val activeOpen = ExnessOrderMapper.filterActiveOpenPositions(snap.openPositions).size
+        val pendingCount = ExnessOrderMapper.filterActivePendingOrders(snap.activeOrders).size
+        val sltpCount = ExnessOrderMapper.filterActiveSltpOrders(snap.activeOrders).size
+        runCatching {
+            android.util.Log.i(
+                "ExnessOrderSync",
+                "RES 200 $host$path acct=$acctId bytes=${body.length} openPos=$activeOpen (raw=${snap.openPositions.size}) ordersRaw=${snap.activeOrders.size} pending=$pendingCount sltp=$sltpCount ts=${snap.syncedAtMs}"
+            )
+        }
+        return snap
     }
 
     private fun fetchInstruments(creds: ExnessCredentials, apUrl: String): List<String> {
@@ -1118,62 +1154,100 @@ class ExnessDirectClient(
         private fun urlEncode(value: String): String =
             URLEncoder.encode(value, StandardCharsets.UTF_8.name())
 
+        private fun optCleanString(obj: JSONObject, vararg keys: String): String {
+            for (k in keys) {
+                if (!obj.has(k) || obj.isNull(k)) continue
+                val value = obj.opt(k) ?: continue
+                if (value is JSONObject) {
+                    val nested = value.opt("amount")?.takeIf { it != JSONObject.NULL }?.toString()?.trim().orEmpty()
+                    if (nested.isNotEmpty() && !nested.equals("null", ignoreCase = true)) return nested
+                    continue
+                }
+                val s = value.toString().trim()
+                if (s.isNotEmpty() && !s.equals("null", ignoreCase = true)) return s
+            }
+            return ""
+        }
+
         fun parseSnapshot(jsonBody: String): ExnessSnapshotBundle {
             val data = JSONObject(jsonBody)
             val payload = data.optJSONObject("payload") ?: data
             val stateObj = payload.optJSONObject("account_state") ?: JSONObject()
-            val balStr = stateObj.optString("balance", "0.00")
-            val eqStr = stateObj.optString("equity", "0.00")
-            val usedStr = stateObj.optString("used_margin", "0.00")
+            val balStr = optCleanString(stateObj, "balance").ifBlank { "0.00" }
+            val eqStr = optCleanString(stateObj, "equity").ifBlank { "0.00" }
+            val usedStr = optCleanString(stateObj, "used_margin").ifBlank { "0.00" }
             val balBd = balStr.toBigDecimalOrNull() ?: BigDecimal.ZERO
             val eqBd = eqStr.toBigDecimalOrNull() ?: BigDecimal.ZERO
             val usedBd = usedStr.toBigDecimalOrNull() ?: BigDecimal.ZERO
-            val freeMarginStr = stateObj.optString("free_margin", "").ifBlank {
+            val freeMarginStr = optCleanString(stateObj, "free_margin").ifBlank {
                 eqBd.subtract(usedBd).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP).toPlainString()
             }
             val pnlStr = eqBd.subtract(balBd).setScale(2, RoundingMode.HALF_UP).toPlainString()
 
-            val rawPositions = payload.optJSONArray("positions") ?: JSONArray()
-            val positions = buildList {
-                for (i in 0 until rawPositions.length()) {
-                    val p = rawPositions.optJSONObject(i) ?: continue
+            val rawOrders = payload.optJSONArray("orders")
+                ?: data.optJSONArray("orders")
+                ?: JSONArray()
+            val orders = buildList {
+                val seenIds = HashSet<String>()
+                for (i in 0 until rawOrders.length()) {
+                    val o = rawOrders.optJSONObject(i) ?: continue
+                    val orderId = optCleanString(o, "order_id", "id", "ticket")
+                    if (orderId.isNotEmpty() && !seenIds.add(orderId)) continue
                     add(
-                        ExnessPosition(
-                            positionId = p.optString("position_id", ""),
-                            instrument = p.optString("instrument", ""),
-                            direction = p.optString("direction", p.optString("side", "")),
-                            volume = p.optString("volume", ""),
-                            openPrice = p.optString("open_price", ""),
-                            currentPrice = p.optString("current_price", ""),
-                            stopLossPrice = p.optString("stop_loss_price", ""),
-                            takeProfitPrice = p.optString("take_profit_price", ""),
-                            profit = p.optString("profit", p.optString("unrealized_pnl", "0.00")),
-                            state = p.optString("state", "open"),
-                            createTime = p.optString("create_time", ""),
-                            comment = p.optString("comment", ""),
-                            swap = p.optJSONObject("swap")?.optString("amount", "0.00")
-                                ?: p.optString("swap", "0.00"),
-                            commission = p.optJSONObject("commission")?.optString("amount", "0.00")
-                                ?: p.optString("commission", "0.00")
+                        ExnessOrder(
+                            orderId = orderId,
+                            instrument = optCleanString(o, "instrument", "symbol"),
+                            orderType = optCleanString(o, "order_type", "type"),
+                            side = optCleanString(o, "direction", "side"),
+                            volume = optCleanString(o, "volume", "lot", "lots"),
+                            price = optCleanString(o, "price", "open_price", "trigger_price"),
+                            state = optCleanString(o, "state", "status"),
+                            positionId = optCleanString(o, "position_id"),
+                            stopLossPrice = optCleanString(o, "stop_loss_price", "stop_loss", "sl"),
+                            takeProfitPrice = optCleanString(o, "take_profit_price", "take_profit", "tp"),
+                            createTime = optCleanString(o, "create_time", "created_at", "open_time"),
+                            updateTime = optCleanString(o, "update_time", "updated_at"),
+                            reason = optCleanString(o, "reason"),
+                            comment = optCleanString(o, "comment")
                         )
                     )
                 }
             }
 
-            val rawOrders = payload.optJSONArray("orders") ?: JSONArray()
-            val orders = buildList {
-                for (i in 0 until rawOrders.length()) {
-                    val o = rawOrders.optJSONObject(i) ?: continue
+            // Exness Trader API v1 stores active position SL/TP on separate `sltp` orders linked by `position_id`.
+            val sltpByPositionId = ExnessOrderMapper.filterActiveSltpOrders(orders)
+                .associateBy { it.positionId.trim() }
+
+            val rawPositions = payload.optJSONArray("positions")
+                ?: data.optJSONArray("positions")
+                ?: JSONArray()
+            val positions = buildList {
+                val seenIds = HashSet<String>()
+                for (i in 0 until rawPositions.length()) {
+                    val p = rawPositions.optJSONObject(i) ?: continue
+                    val posId = optCleanString(p, "position_id", "id", "ticket")
+                    if (posId.isNotEmpty() && !seenIds.add(posId)) continue
+                    val linkedSltp = sltpByPositionId[posId]
+                    val slStr = optCleanString(p, "stop_loss_price", "stop_loss", "sl")
+                        .ifBlank { linkedSltp?.stopLossPrice.orEmpty() }
+                    val tpStr = optCleanString(p, "take_profit_price", "take_profit", "tp")
+                        .ifBlank { linkedSltp?.takeProfitPrice.orEmpty() }
                     add(
-                        ExnessOrder(
-                            orderId = o.optString("order_id", ""),
-                            instrument = o.optString("instrument", ""),
-                            orderType = o.optString("order_type", ""),
-                            side = o.optString("direction", o.optString("side", "")),
-                            volume = o.optString("volume", ""),
-                            price = o.optString("price", ""),
-                            state = o.optString("state", ""),
-                            positionId = o.optString("position_id", "")
+                        ExnessPosition(
+                            positionId = posId,
+                            instrument = optCleanString(p, "instrument", "symbol"),
+                            direction = optCleanString(p, "direction", "side"),
+                            volume = optCleanString(p, "volume", "lot", "lots"),
+                            openPrice = optCleanString(p, "open_price", "price"),
+                            currentPrice = optCleanString(p, "current_price"),
+                            stopLossPrice = slStr,
+                            takeProfitPrice = tpStr,
+                            profit = optCleanString(p, "profit", "unrealized_pnl").ifBlank { "0.00" },
+                            state = optCleanString(p, "state", "status").ifBlank { "open" },
+                            createTime = optCleanString(p, "create_time", "created_at", "open_time"),
+                            comment = optCleanString(p, "comment"),
+                            swap = optCleanString(p, "swap").ifBlank { "0.00" },
+                            commission = optCleanString(p, "commission").ifBlank { "0.00" }
                         )
                     )
                 }

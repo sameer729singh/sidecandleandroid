@@ -141,6 +141,7 @@ fun ManualTradeScreen(
     ) -> TradeEstimate,
     onSelectChartSymbol: (String) -> Unit,
     onRefreshBroker: () -> Unit,
+    onRefreshBrokerSilent: () -> Unit = onRefreshBroker,
     onOpenAccountDashboard: () -> Unit,
     onSubmitManualOrder: (
         symbol: String,
@@ -1051,6 +1052,11 @@ fun ManualTradeScreen(
 
         // 4. Clean Segmented Switcher: Open Trades vs Pending Orders
         item(key = "positions_pending_switch") {
+            LaunchedEffect(activeBookTab, exnessReady) {
+                if (exnessReady) {
+                    onRefreshBrokerSilent()
+                }
+            }
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SegmentedPillSwitch(
                     options = listOf(
@@ -1081,18 +1087,39 @@ fun ManualTradeScreen(
             }
         }
 
+        val syncError = account.lastOrderSyncError?.takeIf { it.isNotBlank() }
+        if (syncError != null && (
+                (activeBookTab == 0 && state.openBrokerPositions.isNotEmpty()) ||
+                (activeBookTab == 1 && state.pendingBrokerOrders.isNotEmpty())
+            )
+        ) {
+            item(key = "order_sync_error_banner") {
+                OrderSyncErrorBanner(errorMessage = syncError, onRetry = onRefreshBroker)
+            }
+        }
+
         if (activeBookTab == 0) {
             if (state.openBrokerPositions.isEmpty()) {
                 item(key = "no_open_positions_empty") {
-                    EmptyStateCard(
-                        icon = Icons.AutoMirrored.Filled.TrendingUp,
-                        title = "No open trades",
-                        description = "Slide BUY or SELL above to execute directly through the connected Exness API.",
-                        accentColor = BullishEmerald
-                    )
+                    if (syncError != null) {
+                        OrderSyncErrorStateCard(
+                            errorMessage = syncError,
+                            onRetry = onRefreshBroker
+                        )
+                    } else {
+                        EmptyStateCard(
+                            icon = Icons.AutoMirrored.Filled.TrendingUp,
+                            title = "No open trades",
+                            description = "Slide BUY or SELL above to execute directly through the connected Exness API.",
+                            accentColor = BullishEmerald
+                        )
+                    }
                 }
             } else {
-                items(state.openBrokerPositions, key = { it.id }) { pos ->
+                items(
+                    items = state.openBrokerPositions,
+                    key = { "open_${it.id}_${it.brokerOrderId}" }
+                ) { pos ->
                     OpenPositionCard(
                         pos = pos,
                         liveMarksFlow = liveMarksFlow,
@@ -1106,15 +1133,25 @@ fun ManualTradeScreen(
         } else {
             if (state.pendingBrokerOrders.isEmpty()) {
                 item(key = "no_pending_orders_empty") {
-                    EmptyStateCard(
-                        icon = Icons.Filled.Schedule,
-                        title = "No pending orders",
-                        description = "Expand Stop Loss, Take Profit & Pending above to place a Limit or Stop order.",
-                        accentColor = GoldAmber
-                    )
+                    if (syncError != null) {
+                        OrderSyncErrorStateCard(
+                            errorMessage = syncError,
+                            onRetry = onRefreshBroker
+                        )
+                    } else {
+                        EmptyStateCard(
+                            icon = Icons.Filled.Schedule,
+                            title = "No pending orders",
+                            description = "Expand Stop Loss, Take Profit & Pending above to place a Limit or Stop order.",
+                            accentColor = GoldAmber
+                        )
+                    }
                 }
             } else {
-                items(state.pendingBrokerOrders, key = { it.orderId }) { order ->
+                items(
+                    items = state.pendingBrokerOrders,
+                    key = { "pend_${it.orderId}" }
+                ) { order ->
                     PendingOrderCard(
                         order = order,
                         timeText = timeFmt.format(Instant.ofEpochMilli(order.createdAtEpochMs)),
@@ -1613,7 +1650,10 @@ private fun OpenPositionCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                text = pos.strategyName,
+                text = listOfNotNull(
+                    pos.brokerOrderId.takeIf { it.isNotBlank() }?.let { "#$it" },
+                    pos.strategyName.takeIf { it.isNotBlank() }
+                ).joinToString(" • "),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -1716,8 +1756,17 @@ private fun PendingOrderCard(
                 }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Trigger @ ${SmartAlertEngine.formatPrice(order.entryPrice)} • $timeText",
+                    text = "#${order.orderId} • Trigger @ ${SmartAlertEngine.formatPrice(order.entryPrice)} • $timeText",
                     style = MaterialTheme.typography.bodySmall,
+                    fontFamily = JetBrainsMonoFontFamily,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "SL ${order.stopLoss?.let { SmartAlertEngine.formatPrice(it) } ?: "--"}  •  TP ${order.takeProfit?.let { SmartAlertEngine.formatPrice(it) } ?: "--"}",
+                    style = MaterialTheme.typography.labelSmall,
                     fontFamily = JetBrainsMonoFontFamily,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1737,4 +1786,83 @@ private fun PendingOrderCard(
             }
         }
     }
+}
+
+@Composable
+internal fun OrderSyncErrorBanner(
+    errorMessage: String,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = BearishCrimsonContainer,
+        border = BorderStroke(0.9.dp, BearishCrimson.copy(alpha = 0.55f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("order_sync_error_banner")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Filled.WarningAmber,
+                contentDescription = "Order sync error",
+                tint = BearishCrimson,
+                modifier = Modifier.size(18.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Order Sync Error",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = BearishCrimson
+                )
+                Text(
+                    text = errorMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            TextButton(onClick = onRetry) {
+                Text("Retry", color = BearishCrimson, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun OrderSyncErrorStateCard(
+    errorMessage: String,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    EmptyStateCard(
+        icon = Icons.Filled.WarningAmber,
+        title = "Order Sync Error",
+        description = errorMessage,
+        accentColor = BearishCrimson,
+        modifier = modifier.testTag("order_sync_error_state_card"),
+        action = {
+            Button(
+                onClick = onRetry,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = BearishCrimson,
+                    contentColor = Color.White
+                ),
+                modifier = Modifier
+                    .heightIn(min = 44.dp)
+                    .testTag("order_sync_retry_button")
+            ) {
+                Text("Retry Sync", fontWeight = FontWeight.Bold)
+            }
+        }
+    )
 }

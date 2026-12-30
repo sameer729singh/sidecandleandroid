@@ -162,6 +162,11 @@ class BrokerEngine(
                 val fillMsg = out.message.ifBlank {
                     "Exness ${out.status.uppercase(Locale.US)} $direction $mappedSymbol (${String.format(Locale.US, "%.2f", request.lotSize)} lot • #$ticketId)"
                 }
+                val accountModeName = if (repo.currentAccountMode == com.sidecandle.app.exnessapi.ExnessAccountMode.LIVE) {
+                    com.sidecandle.app.domain.AccountMode.REAL.name
+                } else {
+                    com.sidecandle.app.domain.AccountMode.DEMO.name
+                }
                 val newPosId = if (out.ok) {
                     positionManager.openPosition(
                         orderId = ticketId.ifBlank { request.idempotencyKey },
@@ -177,7 +182,8 @@ class BrokerEngine(
                         brokerResponse = fillMsg,
                         basketId = request.basketId,
                         origin = if (request.origin == TradeOrigin.AUTO) "BOT" else "MANUAL",
-                        magicNumber = request.magicNumber
+                        magicNumber = request.magicNumber,
+                        accountMode = accountModeName
                     )
                 } else {
                     null
@@ -270,11 +276,21 @@ class BrokerEngine(
         val fxRate = com.sidecandle.app.hedgebot.HedgeBotEngine.resolveAccountCurrencyToUsdRate(
             exState.accountInfo?.currency.orEmpty()
         ) { pair -> getLiveQuote(pair)?.lastPrice?.takeIf { it.isFinite() && it > 0.0 } }
+        val mode = if (exState.accountMode == com.sidecandle.app.exnessapi.ExnessAccountMode.LIVE) {
+            com.sidecandle.app.domain.AccountMode.REAL
+        } else {
+            com.sidecandle.app.domain.AccountMode.DEMO
+        }
         positionManager.reconcileWithExness(
             exnessOpenPositions = exState.openPositions,
             exnessDeals = exState.dealsHistory,
             lastSyncMs = exState.lastSyncMs,
-            currencyToUsdRate = fxRate
+            currencyToUsdRate = fxRate,
+            activeOrders = exState.activeOrders,
+            hasAuthoritativeOrders = true,
+            accountMode = mode,
+            accountId = exState.accountId,
+            liveQuoteLookup = ::getLiveQuote
         )
     }
 
@@ -626,11 +642,21 @@ class BrokerEngine(
                 repo.refreshDeals()
                 val latest = repo.state.value
                 if (latest.isConnected && latest.exnessAuthenticated && latest.lastSyncMs > 0L) {
+                    val mode = if (latest.accountMode == com.sidecandle.app.exnessapi.ExnessAccountMode.LIVE) {
+                        com.sidecandle.app.domain.AccountMode.REAL
+                    } else {
+                        com.sidecandle.app.domain.AccountMode.DEMO
+                    }
                     val reconciled = positionManager.reconcileWithExness(
                         exnessOpenPositions = latest.openPositions,
                         exnessDeals = latest.dealsHistory,
                         lastSyncMs = latest.lastSyncMs,
-                        currencyToUsdRate = fxRate
+                        currencyToUsdRate = fxRate,
+                        activeOrders = latest.activeOrders,
+                        hasAuthoritativeOrders = true,
+                        accountMode = mode,
+                        accountId = latest.accountId,
+                        liveQuoteLookup = ::getLiveQuote
                     )
                     closedCount += reconciled
                 }
@@ -668,11 +694,21 @@ class BrokerEngine(
                     val fxRate = com.sidecandle.app.hedgebot.HedgeBotEngine.resolveAccountCurrencyToUsdRate(
                         latest.accountInfo?.currency.orEmpty()
                     ) { pair -> getLiveQuote(pair)?.lastPrice?.takeIf { it.isFinite() && it > 0.0 } }
+                    val mode = if (latest.accountMode == com.sidecandle.app.exnessapi.ExnessAccountMode.LIVE) {
+                        com.sidecandle.app.domain.AccountMode.REAL
+                    } else {
+                        com.sidecandle.app.domain.AccountMode.DEMO
+                    }
                     positionManager.reconcileWithExness(
                         exnessOpenPositions = latest.openPositions,
                         exnessDeals = latest.dealsHistory,
                         lastSyncMs = latest.lastSyncMs,
-                        currencyToUsdRate = fxRate
+                        currencyToUsdRate = fxRate,
+                        activeOrders = latest.activeOrders,
+                        hasAuthoritativeOrders = true,
+                        accountMode = mode,
+                        accountId = latest.accountId,
+                        liveQuoteLookup = ::getLiveQuote
                     )
                 }
             }
@@ -687,7 +723,25 @@ class BrokerEngine(
         return pos.magicNumber == 0 || pos.origin.equals("MANUAL", ignoreCase = true) || pos.magicNumber == magicNumberFilter
     }
 
-    fun cancelPendingOrder(orderId: String): BrokerModifyResult {
+    suspend fun cancelPendingOrder(orderId: String): BrokerModifyResult = mutex.withLock {
+        val repo = exnessRepositoryProvider()
+        if (repo != null) {
+            if (!repo.isTradingReady) {
+                return BrokerModifyResult(false, "Exness API disconnected. Open Settings → Exness Connection.")
+            }
+            val res = repo.cancelOrder(orderId.trim())
+            return res.fold(
+                onSuccess = { out ->
+                    BrokerModifyResult(
+                        success = out.ok,
+                        message = out.message.ifBlank { "Order #$orderId cancel ${out.status}." }
+                    )
+                },
+                onFailure = { err ->
+                    BrokerModifyResult(false, err.message ?: "Failed to cancel pending order #$orderId on Exness.")
+                }
+            )
+        }
         val removed = pendingOrderManager.cancelPending(orderId)
             ?: return BrokerModifyResult(false, "Pending order #$orderId not found.")
         return BrokerModifyResult(true, "Cancelled pending order #$orderId.")

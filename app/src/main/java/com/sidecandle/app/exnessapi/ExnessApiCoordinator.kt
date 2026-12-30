@@ -45,9 +45,13 @@ class ExnessApiCoordinator(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val executionMutex = Mutex()
+    private val syncMutex = Mutex()
     private val processedSignalIds = LinkedHashSet<String>()
     private val inFlightSignalIds = mutableSetOf<String>()
     private var periodicSyncJob: Job? = null
+
+    @Volatile
+    private var lastOrderLogSignature: String = ""
 
     @Volatile
     private var trackedOpenSymbols: Set<String> = emptySet()
@@ -70,7 +74,8 @@ class ExnessApiCoordinator(
             _uiState.update { it.copy(accountState = state, lastSyncMs = System.currentTimeMillis()) }
         },
         onTransactionEvent = {
-            scope.launch { runCatching { refreshBalance() } }
+            runCatching { android.util.Log.i("ExnessOrderSync", "WS transaction_event -> refreshing snapshot") }
+            scope.launch { refreshBalance() }
         }
     )
 
@@ -230,6 +235,8 @@ class ExnessApiCoordinator(
                 dealsHistory = emptyList(),
                 availableInstruments = emptyList(),
                 quotesBySymbol = emptyMap(),
+                lastOrderSyncMs = 0L,
+                lastOrderSyncError = null,
                 statusBanner = "Exness credentials cleared from encrypted vault.",
                 statusIsError = false
             )
@@ -325,11 +332,31 @@ class ExnessApiCoordinator(
         }
     }
 
-    suspend fun refreshBalance(): Result<Unit> = runCatching {
-        val snap = directClient.getBalanceSnapshot()
-        applySnapshotUpdate(snap)
-    }.onFailure { err ->
-        recordError("BROKER", (err as? ExnessUpstreamException)?.errorCode.orEmpty(), err.message.orEmpty())
+    suspend fun refreshBalance(): Result<Unit> = syncMutex.withLock {
+        val ts = System.currentTimeMillis()
+        val result = runCatching {
+            val snap = directClient.getBalanceSnapshot()
+            applySnapshotUpdate(snap)
+        }
+        result.onFailure { err ->
+            val code = (err as? ExnessUpstreamException)?.errorCode.orEmpty()
+            val rawMsg = err.message ?: err::class.java.simpleName
+            val scrubbed = ExnessSecretScrubber.scrub(if (code.isNotBlank()) "[$code] $rawMsg" else rawMsg)
+            runCatching {
+                android.util.Log.e(
+                    "ExnessOrderSync",
+                    "SYNC_ERR acct=${_uiState.value.accountId} ts=$ts code=${code.ifBlank { "SYNC_FAILED" }} msg=$scrubbed"
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    lastOrderSyncError = scrubbed,
+                    statusIsError = true
+                )
+            }
+            recordError("BROKER", code.ifBlank { "SYNC_FAILED" }, scrubbed)
+        }
+        result
     }
 
     suspend fun refreshDealsHistory(): Result<List<ExnessDealItem>> = runCatching {
@@ -632,12 +659,47 @@ class ExnessApiCoordinator(
         outcome
     }
 
+    suspend fun cancelOrder(
+        orderId: String,
+        idempotencyKey: String? = null
+    ): Result<ExnessOrderResult> = executionMutex.withLock {
+        val idemKey = idempotencyKey?.trim()?.takeIf { it.isNotBlank() } ?: ExnessIdempotencyKey.generate("cxl")
+        _uiState.update { it.copy(isSubmittingOrder = true) }
+        val outcome = runCatching {
+            directClient.cancelOrder(orderId = orderId, idempotencyKey = idemKey)
+        }
+        _uiState.update { it.copy(isSubmittingOrder = false) }
+        outcome.onSuccess { result ->
+            applyOrderResult(result)
+            appendHistory(
+                signalId = idemKey,
+                operationId = result.operationId,
+                strategyName = "CancelOrder",
+                symbol = result.instrument,
+                side = "CANCEL_ORDER",
+                lotSize = 0.0,
+                status = result.status.uppercase(Locale.US),
+                errorCode = result.errorCode,
+                reason = result.message
+            )
+        }.onFailure { err ->
+            recordError("ENGINE", (err as? ExnessUpstreamException)?.errorCode.orEmpty(), err.message.orEmpty())
+        }
+        outcome
+    }
+
     fun clearHistory() {
         settingsStore.saveHistory(emptyList())
         _uiState.update { it.copy(history = emptyList()) }
     }
 
     private fun applyConnectionResult(result: ExnessConnectionResult) {
+        val cleanPositions = if (result.connected) {
+            ExnessOrderMapper.filterActiveOpenPositions(result.openPositions)
+        } else {
+            emptyList()
+        }
+        val scrubbedMessage = ExnessSecretScrubber.scrub(result.message)
         _uiState.update {
             it.copy(
                 isConnecting = false,
@@ -648,23 +710,26 @@ class ExnessApiCoordinator(
                 accessPointHost = result.accessPointHost,
                 accountInfo = result.accountInfo ?: it.accountInfo,
                 accountState = if (result.connected) result.accountState else it.accountState,
-                openPositions = if (result.connected) result.openPositions else it.openPositions,
+                openPositions = if (result.connected) cleanPositions else it.openPositions,
                 activeOrders = if (result.connected) result.activeOrders else it.activeOrders,
                 availableInstruments = result.availableInstruments.ifEmpty { it.availableInstruments },
                 latencyMs = result.latencyMs,
                 lastSyncMs = result.lastVerifiedAtMs,
-                statusBanner = ExnessSecretScrubber.scrub(result.message),
+                lastOrderSyncMs = if (result.connected) result.lastVerifiedAtMs else it.lastOrderSyncMs,
+                lastOrderSyncError = if (result.connected) null else scrubbedMessage,
+                statusBanner = scrubbedMessage,
                 statusIsError = !result.connected
             )
         }
         if (result.connected) {
+            logOrderSyncSummary("CONNECT", result.accountId, cleanPositions, result.activeOrders, result.lastVerifiedAtMs)
             val ap = directClient.currentAccessPointUrl()
             if (ap.isNotBlank()) {
                 wsClient.start(ap, currentSubscribedInstruments())
             }
             startPeriodicSync()
             persistBrokerAccount(result)
-            persistOpenPositions(result.accountId, result.openPositions)
+            persistOpenPositions(result.accountId, cleanPositions)
             persistCredentialsMetadata(
                 credentialVault.loadCredentials(),
                 valid = true,
@@ -685,32 +750,77 @@ class ExnessApiCoordinator(
     }
 
     private fun applySnapshotUpdate(snap: ExnessSnapshotBundle) {
+        val cleanPositions = ExnessOrderMapper.filterActiveOpenPositions(snap.openPositions)
         _uiState.update {
             it.copy(
                 accountState = snap.accountState,
-                openPositions = snap.openPositions,
+                openPositions = cleanPositions,
                 activeOrders = snap.activeOrders,
                 lastSyncMs = snap.syncedAtMs,
+                lastOrderSyncMs = snap.syncedAtMs,
+                lastOrderSyncError = null,
                 isConnected = true,
                 exnessAuthenticated = true
             )
         }
-        persistOpenPositions(_uiState.value.accountId, snap.openPositions)
+        logOrderSyncSummary("SNAPSHOT", _uiState.value.accountId, cleanPositions, snap.activeOrders, snap.syncedAtMs)
+        persistOpenPositions(_uiState.value.accountId, cleanPositions)
         persistServerStatus()
     }
 
     private fun applyOrderResult(result: ExnessOrderResult) {
+        val cleanPositions = result.openPositions?.let { ExnessOrderMapper.filterActiveOpenPositions(it) }
+        val nowMs = System.currentTimeMillis()
+        val hasFreshSnapshot = cleanPositions != null || result.activeOrders != null
         _uiState.update {
             it.copy(
                 accountState = result.accountState ?: it.accountState,
-                openPositions = result.openPositions ?: it.openPositions,
+                openPositions = cleanPositions ?: it.openPositions,
                 activeOrders = result.activeOrders ?: it.activeOrders,
                 statusBanner = ExnessSecretScrubber.scrub(result.message),
                 statusIsError = !result.ok,
-                lastSyncMs = System.currentTimeMillis()
+                lastSyncMs = nowMs,
+                lastOrderSyncMs = if (hasFreshSnapshot) nowMs else it.lastOrderSyncMs,
+                lastOrderSyncError = if (hasFreshSnapshot) null else it.lastOrderSyncError
             )
         }
-        result.openPositions?.let { persistOpenPositions(_uiState.value.accountId, it) }
+        if (cleanPositions != null) {
+            logOrderSyncSummary(
+                "ORDER_${result.side.uppercase(Locale.US)}",
+                _uiState.value.accountId,
+                cleanPositions,
+                result.activeOrders ?: _uiState.value.activeOrders,
+                nowMs
+            )
+            persistOpenPositions(_uiState.value.accountId, cleanPositions)
+        }
+    }
+
+    private fun logOrderSyncSummary(
+        source: String,
+        accountId: String,
+        openPositions: List<ExnessPosition>,
+        activeOrders: List<ExnessOrder>,
+        tsMs: Long
+    ) {
+        val pendingCount = ExnessOrderMapper.filterActivePendingOrders(activeOrders).size
+        val sltpCount = ExnessOrderMapper.filterActiveSltpOrders(activeOrders).size
+        val sig = "$accountId|${openPositions.map { it.positionId }.sorted().joinToString(",")}|${activeOrders.map { it.orderId }.sorted().joinToString(",")}"
+        val changed = sig != lastOrderLogSignature
+        lastOrderLogSignature = sig
+        runCatching {
+            android.util.Log.i(
+                "ExnessOrderSync",
+                "$source acct=$accountId openPos=${openPositions.size} pending=$pendingCount sltp=$sltpCount rawOrders=${activeOrders.size} ts=$tsMs"
+            )
+        }
+        if (changed) {
+            logServiceEvent(
+                "BROKER",
+                "ORDER_SYNC",
+                "$source acct=$accountId open=${openPositions.size} pending=$pendingCount sltp=$sltpCount"
+            )
+        }
     }
 
     private fun mergeTick(quote: ExnessQuote) {
@@ -968,7 +1078,7 @@ class ExnessApiCoordinator(
     }
 
     companion object {
-        private const val PERIODIC_SYNC_MS = 15_000L
+        private const val PERIODIC_SYNC_MS = 3_000L
         val DEFAULT_QUOTE_SYMBOLS = listOf("XAUUSD", "BTCUSD", "ETHUSD", "EURUSD", "GBPUSD", "USDJPY")
 
         fun normalizeBaseSymbol(raw: String): String =

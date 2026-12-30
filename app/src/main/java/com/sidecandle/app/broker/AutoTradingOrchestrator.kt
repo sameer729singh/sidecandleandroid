@@ -81,7 +81,10 @@ class AutoTradingOrchestrator(
     @Volatile
     private var lastPositionMetaKey: String = ""
 
-    private val _pendingOrders = MutableStateFlow<List<BrokerPendingOrder>>(brokerEngine.pendingOrderManager.listPending())
+    @Volatile
+    private var lastReconcileSignature: String = ""
+
+    private val _pendingOrders = MutableStateFlow<List<BrokerPendingOrder>>(emptyList())
     val pendingOrders: StateFlow<List<BrokerPendingOrder>> = _pendingOrders.asStateFlow()
 
     private val _lastOrderFeedback = MutableStateFlow<OrderExecutionFeedback?>(null)
@@ -145,15 +148,21 @@ class AutoTradingOrchestrator(
 
     private fun buildPositionMetaKey(list: List<BrokerPositionEntity>): String {
         if (list.isEmpty()) return ""
-        val sb = StringBuilder(list.size * 48)
+        val sb = StringBuilder(list.size * 72)
         for (p in list) {
             sb.append(p.id).append('|')
+                .append(p.brokerOrderId).append('|')
                 .append(p.symbol).append('|')
                 .append(p.direction).append('|')
                 .append(p.lotSize).append('|')
                 .append(p.entryPrice).append('|')
                 .append(p.stopLoss).append('|')
                 .append(p.takeProfit).append('|')
+                .append(p.swapUsd).append('|')
+                .append(p.commissionUsd).append('|')
+                .append(p.origin).append('|')
+                .append(p.magicNumber).append('|')
+                .append(p.executionStatus).append('|')
                 .append(p.basketId).append('|')
                 .append(p.strategyName).append(';')
         }
@@ -161,11 +170,33 @@ class AutoTradingOrchestrator(
     }
 
     private fun emitBaseAccountIfChanged(base: BrokerAccountSnapshot) {
-        val key = "${base.connected}|${base.accountId}|${base.executionMode}|${base.accountMode}|${base.balance}|${base.usedMargin}|${base.leverage}|${base.openPositionsCount}"
+        val key = "${base.connected}|${base.accountId}|${base.executionMode}|${base.accountMode}|${base.balance}|${base.usedMargin}|${base.leverage}|${base.openPositionsCount}|${base.pendingOrdersCount}|${base.lastOrderSyncError.orEmpty()}"
         if (key != lastBaseAccountKey) {
             lastBaseAccountKey = key
             _liveBaseAccountSnapshot.value = base
         }
+    }
+
+    private fun mapPendingOrders(exState: com.sidecandle.app.exnessapi.ExnessApiUiState?): List<BrokerPendingOrder> =
+        if (exState != null) {
+            com.sidecandle.app.exnessapi.ExnessOrderMapper.toBrokerPendingOrders(
+                orders = exState.activeOrders,
+                fallbackTimestampMs = exState.lastOrderSyncMs.takeIf { it > 0L }
+                    ?: exState.lastSyncMs.takeIf { it > 0L }
+                    ?: System.currentTimeMillis()
+            ).distinctBy { it.orderId }
+        } else {
+            brokerEngine.pendingOrderManager.listPending().distinctBy { it.orderId }
+        }
+
+    private fun buildReconcileSignature(exState: com.sidecandle.app.exnessapi.ExnessApiUiState): String {
+        val posSig = exState.openPositions.joinToString(",") { p ->
+            "${p.positionId}:${p.instrument}:${p.direction}:${p.volume}:${p.openPrice}:${p.stopLossPrice}:${p.takeProfitPrice}:${p.swap}:${p.commission}:${p.state}"
+        }
+        val ordSig = exState.activeOrders.joinToString(",") { o ->
+            "${o.orderId}:${o.positionId}:${o.orderType}:${o.side}:${o.volume}:${o.price}:${o.stopLossPrice}:${o.takeProfitPrice}:${o.state}"
+        }
+        return "${exState.isConnected}|${exState.exnessAuthenticated}|${exState.accountId}|${exState.accountMode}|${exState.lastOrderSyncMs}|$posSig|$ordSig|${exState.dealsHistory.size}|${exState.lastOrderSyncError.orEmpty()}"
     }
 
     fun recordBotActivity(
@@ -192,13 +223,15 @@ class AutoTradingOrchestrator(
         }
     }
 
-    suspend fun refreshAccountSnapshot(): BrokerAccountSnapshot {
+    suspend fun refreshAccountSnapshot(forceDeals: Boolean = true): BrokerAccountSnapshot {
         _isSyncingBroker.value = true
         return try {
             val exnessRepo = brokerEngine.exnessRepositoryProvider()
             if (exnessRepo != null && exnessRepo.isTradingReady) {
                 exnessRepo.refreshBalance()
-                exnessRepo.refreshDeals()
+                if (forceDeals) {
+                    exnessRepo.refreshDeals()
+                }
                 brokerEngine.reconcileWithExnessState(exnessRepo.state.value)
             }
             val instruments = repository.getMarketInstrumentsSnapshot().map { it.symbol }.ifEmpty {
@@ -210,7 +243,7 @@ class AutoTradingOrchestrator(
             val marked = livePositionMarkTracker.livePositions.value
             _liveEquityOverlay.value = livePositionMarkTracker.computeEquityOverlay(snap, marked)
             _accountSnapshot.value = livePositionMarkTracker.applyLiveEquity(snap, marked)
-            _pendingOrders.value = brokerEngine.pendingOrderManager.listPending()
+            _pendingOrders.value = mapPendingOrders(exnessRepo?.state?.value)
             _accountSnapshot.value
         } finally {
             _isSyncingBroker.value = false
@@ -221,8 +254,14 @@ class AutoTradingOrchestrator(
         brokerEngine.exnessRepositoryProvider = { repo }
         scope.launch {
             repo.state.collect { exState ->
-                if (exState.isConnected && exState.exnessAuthenticated && exState.lastSyncMs > 0L) {
-                    runCatching { brokerEngine.reconcileWithExnessState(exState) }
+                val syncSig = buildReconcileSignature(exState)
+                val orderStateChanged = syncSig != lastReconcileSignature
+                if (orderStateChanged) {
+                    lastReconcileSignature = syncSig
+                    if (exState.isConnected && exState.exnessAuthenticated && exState.lastSyncMs > 0L) {
+                        runCatching { brokerEngine.reconcileWithExnessState(exState) }
+                    }
+                    _pendingOrders.value = mapPendingOrders(exState)
                 }
                 val base = brokerEngine.accountManager.updateFromExness(exState)
                 val prevKey = lastBaseAccountKey
